@@ -165,9 +165,9 @@ export default function TradeTable({ trades, onDeleted, onClose, onAmend, onRevi
     </div>
 
     {viewing && (
-      <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 sm:p-6"
+      <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]"
         onClick={() => setViewing(null)}>
-        <div className="card w-full max-w-4xl max-h-[88vh] overflow-y-auto p-5"
+        <div className="card w-full max-w-4xl max-h-full overflow-y-auto p-5"
           onClick={e => e.stopPropagation()}>
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-sm font-semibold text-white">Trade #{viewing.id} · Screenshots</h3>

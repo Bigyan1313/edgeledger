@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
   ClipboardCheck, PlusCircle, CandlestickChart, ShieldAlert, ArrowRight, CheckCircle2, Circle,
-  OctagonX, FileUp, LayoutDashboard,
+  OctagonX, FileUp, LayoutDashboard, Smartphone, Share, X,
 } from 'lucide-react'
 import { sessionsApi, sessionLabel } from '../api/sessions.js'
 import { reviewsApi } from '../api/reviews.js'
 import { accountsApi } from '../api/accounts.js'
 import { money } from '../utils/money.js'
+import { subscribe, canPromptInstall, promptInstall, isStandalone, isIos, isPhone } from '../utils/install.js'
 
 // The day at a glance, in the order it is lived: the plan before the open,
 // the trades, the review after the morning. Each line says where things
@@ -46,6 +47,8 @@ export default function Home({ user, profile, accounts, trades, onGo }) {
           {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
         </p>
       </div>
+
+      <InstallHint />
 
       {isNew && <GettingStarted accounts={accounts} trades={trades} sessions={sessions ?? []} onGo={onGo} />}
 
@@ -213,5 +216,52 @@ function Quick({ icon: Icon, label, onClick }) {
       <Icon size={20} strokeWidth={2} className="text-violet-soft" />
       {label}
     </button>
+  )
+}
+
+// Phone only, until it is dismissed or the journal is opened from the home
+// screen. Android gets a one-tap Install when the browser offers one.
+const HINT_KEY = 'edgeledger_install_hint_dismissed'
+
+function InstallHint() {
+  const [dismissed, setDismissed] = useState(() => { try { return localStorage.getItem(HINT_KEY) === '1' } catch { return false } })
+  const promptReady = useSyncExternalStore(subscribe, canPromptInstall)
+  if (dismissed || isStandalone() || !isPhone()) return null
+
+  const dismiss = () => {
+    setDismissed(true)
+    try { localStorage.setItem(HINT_KEY, '1') } catch { /* private mode: hidden for this visit only */ }
+  }
+  const ios = isIos()
+
+  return (
+    <section className="card p-4 flex items-start gap-3">
+      <Smartphone size={20} strokeWidth={2} className="text-violet-soft shrink-0 mt-0.5" />
+      <div className="flex-1 min-w-0 text-sm">
+        <p className="font-semibold text-bright">Put EdgeLedger on your home screen</p>
+        {ios ? (
+          <p className="text-faint mt-1">
+            In Safari, tap Share <Share size={13} strokeWidth={2.25} className="inline -mt-0.5" aria-label="the Share button" />,
+            then <b className="text-bright font-medium">Add to Home Screen</b>. It opens full screen, like an app — sign in once inside it.
+          </p>
+        ) : promptReady ? (
+          <p className="text-faint mt-1">One tap, and it opens full screen like an app.</p>
+        ) : (
+          <p className="text-faint mt-1">
+            Open the browser menu <b className="text-bright font-medium">⋮</b> and choose <b className="text-bright font-medium">Add to Home screen</b> or <b className="text-bright font-medium">Install app</b>.
+            It opens full screen, like an app.
+          </p>
+        )}
+        {!ios && promptReady && (
+          <button type="button" onClick={() => promptInstall().then(ok => { if (ok) dismiss() })}
+            className="mt-3 text-sm px-4 py-1.5 rounded-xl bg-violet text-white font-semibold hover:brightness-110 transition">
+            Install
+          </button>
+        )}
+      </div>
+      <button type="button" onClick={dismiss} aria-label="Dismiss" className="text-muted hover:text-bright shrink-0 -mr-1 -mt-1 p-1">
+        <X size={16} strokeWidth={2.25} />
+      </button>
+    </section>
   )
 }

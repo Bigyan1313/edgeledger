@@ -64,7 +64,7 @@ export default function AmendmentHistory({ trade, onClose }) {
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-start justify-center bg-black/70 px-4 py-10 overflow-y-auto"
+    <div className="fixed inset-0 z-40 flex items-start justify-center bg-black/70 px-4 py-10 pt-[max(2.5rem,env(safe-area-inset-top))] overflow-y-auto"
       onClick={onClose}>
       <div className="bg-surface border border-line rounded-xl w-full max-w-2xl p-5 space-y-4"
         onClick={e => e.stopPropagation()}>

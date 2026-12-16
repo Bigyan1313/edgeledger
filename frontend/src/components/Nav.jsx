@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  Home, LayoutDashboard, ClipboardCheck, PlusCircle, List, CandlestickChart, Calculator, User, LogOut, MoreHorizontal,
+  Home, LayoutDashboard, ClipboardCheck, PlusCircle, List, CandlestickChart, Calculator, User, LogOut, MoreHorizontal, Wallet,
 } from 'lucide-react'
 
 const TABS = [
@@ -13,6 +13,7 @@ const TABS = [
   { id: 'history',   label: 'History',     short: 'History', icon: List },
   // After the morning — three hours past the open.
   { id: 'review',    label: 'Review',      short: 'Review',  icon: CandlestickChart },
+  { id: 'accounts',  label: 'Accounts',    short: 'Accounts', icon: Wallet },
   { id: 'calc',      label: 'Calculators', short: 'Calc',    icon: Calculator },
   { id: 'profile',   label: 'Profile',     short: 'Profile', icon: User },
 ]
@@ -20,7 +21,7 @@ const TABS = [
 // On a phone, the five used every trading day sit in a bottom bar within
 // thumb reach; the rest go behind More.
 const BAR = ['home', 'session', 'log', 'history', 'review']
-const MORE = ['dashboard', 'calc', 'profile']
+const MORE = ['dashboard', 'accounts', 'calc', 'profile']
 
 export default function Nav({ active, onChange, user, onLogout, openCount = 0, reviewDue = false }) {
   const [moreOpen, setMoreOpen] = useState(false)

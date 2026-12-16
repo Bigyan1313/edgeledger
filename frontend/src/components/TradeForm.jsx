@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, ArrowRight, ImageUp, Lock, OctagonX, ShieldAlert, X } from 'lucide-react'
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, ArrowRight, FileUp, ImageUp, Lock, OctagonX, ShieldAlert, X } from 'lucide-react'
 import { tradesApi } from '../api/trades.js'
 import { sessionsApi, sessionLabel } from '../api/sessions.js'
 import { accountsApi } from '../api/accounts.js'
@@ -103,7 +103,7 @@ function plannedRR(form) {
 const num = (v) => (v === '' || v === null ? null : parseFloat(v))
 const bool = (v) => (v === '' ? null : v === 'true')
 
-export default function TradeForm({ amendTrade, accounts = [], onAddAccount, onCreated, onAmended, onCancelAmend, onGoSession, onGoProfile, activeAccountId = null, onAccountChange, profile = null }) {
+export default function TradeForm({ amendTrade, accounts = [], onAddAccount, onCreated, onAmended, onCancelAmend, onGoSession, onGoProfile, onImportCsv, activeAccountId = null, onAccountChange, profile = null }) {
   const isAmending = Boolean(amendTrade)
   const [timezone] = useState(() => amendTrade?.captureTimezone || profile?.timezone || detectTimezone())
   const [form, setForm] = useState(() => amendTrade ? tradeToForm(amendTrade, timezone) : emptyFormFor(profile, activeAccountId))
@@ -114,9 +114,9 @@ export default function TradeForm({ amendTrade, accounts = [], onAddAccount, onC
   const [error, setError] = useState(null)
   const [fieldErrors, setFieldErrors] = useState({})
 
-  // Today's session for the selected account, shown above the form so the plan
-  // is in view at the moment of entry — and the gate's refusal, if the save is
-  // turned away.
+  // Today's plan as it applies to the selected account, shown above the form
+  // so the plan is in view at the moment of entry — and the gate's refusal,
+  // if the save is turned away.
   const [gate, setGate] = useState(null)
   const [refusal, setRefusal] = useState(null)
   const [gateVersion, setGateVersion] = useState(0)
@@ -124,7 +124,7 @@ export default function TradeForm({ amendTrade, accounts = [], onAddAccount, onC
   useEffect(() => {
     if (isAmending) return
     let cancelled = false
-    sessionsApi.today(form.accountId)
+    sessionsApi.forAccount(form.accountId)
       .then(ctx => { if (!cancelled) setGate(ctx) })
       .catch(() => { if (!cancelled) setGate(null) })
     return () => { cancelled = true }
@@ -298,10 +298,18 @@ export default function TradeForm({ amendTrade, accounts = [], onAddAccount, onC
         importing ? (
           <ScreenshotImport onApply={applyExtraction} onDismiss={() => setImporting(false)} />
         ) : (
-          <button type="button" onClick={() => setImporting(true)}
-            className="w-full py-2.5 border border-dashed border-line-soft rounded-xl text-sm text-faint hover:border-violet-soft/60 hover:text-violet-soft bg-surface-2/40 transition-colors">
-            <span className="inline-flex items-center gap-2"><ImageUp size={15} strokeWidth={2} />Import from a screenshot instead of typing</span>
-          </button>
+          <div className="grid grid-cols-2 gap-3">
+            <button type="button" onClick={() => setImporting(true)}
+              className="py-2.5 px-2 border border-dashed border-line-soft rounded-xl text-sm text-faint hover:border-violet-soft/60 hover:text-violet-soft bg-surface-2/40 transition-colors">
+              <span className="inline-flex items-center gap-2"><ImageUp size={15} strokeWidth={2} className="shrink-0" />From a screenshot</span>
+            </button>
+            {/* Trades already taken: the broker's CSV adds the ones not
+                logged here and closes the ones that are. */}
+            <button type="button" onClick={() => onImportCsv?.(form.accountId)}
+              className="py-2.5 px-2 border border-dashed border-line-soft rounded-xl text-sm text-faint hover:border-violet-soft/60 hover:text-violet-soft bg-surface-2/40 transition-colors">
+              <span className="inline-flex items-center gap-2"><FileUp size={15} strokeWidth={2} className="shrink-0" />From a Tradovate CSV</span>
+            </button>
+          </div>
         )
       )}
 
@@ -555,7 +563,8 @@ export default function TradeForm({ amendTrade, accounts = [], onAddAccount, onC
 // the plan was written for.
 function GateStrip({ gate, onGoSession }) {
   if (!gate) return null
-  const { session, gateActive } = gate
+  const { gateActive } = gate
+  const session = gate.gate
   const link = (
     <button type="button" onClick={onGoSession}
       className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 font-semibold underline-offset-2 hover:underline">
@@ -581,7 +590,7 @@ function GateStrip({ gate, onGoSession }) {
   if (!session) {
     return (
       <div className="rounded-xl border border-loss/40 bg-loss-bg/70 px-4 py-2.5 text-sm text-loss/90 flex items-center justify-between gap-3">
-        <span className="flex items-center gap-2"><OctagonX size={15} strokeWidth={2.25} />No plan for today on this account. A trade will be refused.</span>
+        <span className="flex items-center gap-2"><OctagonX size={15} strokeWidth={2.25} />No plan for today. A trade will be refused.</span>
         {link}
       </div>
     )
@@ -604,16 +613,19 @@ function GateStrip({ gate, onGoSession }) {
     return (
       <div className="rounded-xl border border-loss/40 bg-loss-bg/70 px-4 py-2.5 text-sm text-loss/90 flex items-center gap-2">
         <OctagonX size={15} strokeWidth={2.25} />
-        Limit reached — {session.tradesLogged} of {session.maxTrades} trades used. The day is done.
+        Limit reached on this account — {session.tradesLogged} of {session.maxTrades} trades used. It is done for today.
       </div>
     )
   }
   return (
     <div className="rounded-xl border border-violet/30 bg-violet/10 px-4 py-3 text-sm space-y-1.5">
-      <div className="flex items-center justify-between gap-3 text-violet-soft">
-        <span className="flex items-center gap-2 font-medium">
-          <Lock size={14} strokeWidth={2.25} />
-          {sessionLabel(session.marketSession) ? `${sessionLabel(session.marketSession)} plan` : 'Plan'} locked · <span className="tnum">{session.tradesRemaining} of {session.maxTrades}</span> trade{session.maxTrades === 1 ? '' : 's'} left today
+      <div className="flex items-start justify-between gap-3 text-violet-soft">
+        <span className="flex items-start gap-2 font-medium min-w-0">
+          <Lock size={14} strokeWidth={2.25} className="mt-0.5 shrink-0" />
+          {/* One text run, so a phone wraps it as a sentence, not as columns. */}
+          <span>
+            {sessionLabel(session.marketSession) ? `${sessionLabel(session.marketSession)} plan` : 'Plan'} locked · <span className="tnum">{session.tradesRemaining} of {session.maxTrades}</span> trade{session.maxTrades === 1 ? '' : 's'} left on this account today
+          </span>
         </span>
         {link}
       </div>

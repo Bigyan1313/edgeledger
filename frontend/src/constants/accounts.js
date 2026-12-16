@@ -7,3 +7,7 @@ export const PROP_FIRMS = [
   'FTMO', 'FundedNext', 'The Funded Trader', 'MyFundedFX', 'E8 Markets', 'FunderPro', 'Alpha Capital',
   'Other',
 ]
+
+// Blown or no longer used: hidden from the pickers and the day's plan, never
+// deleted — the trades stay in History and the stats.
+export const isHiddenAccount = (a) => a?.status === 'blown' || a?.status === 'inactive'

@@ -7,11 +7,11 @@ export const browserTimezone = () => {
 }
 
 export const sessionsApi = {
-  today: (accountId) => {
-    const params = new URLSearchParams({ timezone: browserTimezone() })
-    if (accountId != null) params.set('accountId', String(accountId))
-    return request(`/sessions/today?${params}`)
-  },
+  // Today's one plan, with each account's trades under it.
+  today: () => request(`/sessions/today?${new URLSearchParams({ timezone: browserTimezone() })}`),
+  // The same, plus `gate`: the plan as it applies to one account (null for
+  // trades with no account) — its trades and slots left.
+  forAccount: (accountId) => request(`/sessions/today?${new URLSearchParams({ timezone: browserTimezone(), accountId: accountId ?? '' })}`),
   list: ({ all = false } = {}) => request(`/sessions${all ? '?all=true' : ''}`),
   // Readiness plus, if readiness passes, the plan. Locked once saved.
   create: (data) => request('/sessions', { method: 'POST', body: JSON.stringify({ timezone: browserTimezone(), ...data }) }),
@@ -21,8 +21,8 @@ export const sessionsApi = {
 }
 
 // The market sessions a plan can be for, with their usual hours in New York
-// time. A label on the day's one plan: the trade limit is per day, not per
-// session.
+// time. A label on the day's one plan: the trade limit is per account per
+// day, not per session.
 export const MARKET_SESSIONS = [
   { value: 'asia', label: 'Asia', hours: '7pm–4am ET' },
   { value: 'london', label: 'London', hours: '3am–11:30am ET' },

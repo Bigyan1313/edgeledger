@@ -64,6 +64,9 @@ const COLUMNS = [
   // split on them separately ("do the rule-break trades lose more?").
   ['session_id', t => t.sessionId],
   ['rule_violations', t => t.ruleViolations],
+  // tradovate_csv for a trade added from a broker export rather than
+  // journaled at the time; empty for every journaled trade.
+  ['import_source', t => t.importSource],
   ['legacy_setup', t => t.legacySetup],
 
   ['notes', t => t.notes],
@@ -151,8 +154,11 @@ const SESSION_COLUMNS = [
   ['session_id', s => s.id],
   ['session_date', s => s.sessionDate],
   ['timezone', s => s.timezone],
+  // One plan covers every account (all_accounts true, no account); plans from
+  // before that were written per account.
+  ['all_accounts', s => s.allAccounts ?? false],
   ['account_id', s => s.accountId],
-  ['account_name', s => s.account?.name],
+  ['account_name', s => (s.allAccounts ? 'All accounts' : s.account?.name)],
   ['status', s => s.status],
   // asia | london | new_york; empty on a blocked day and on plans from
   // before the label existed.
@@ -169,9 +175,15 @@ const SESSION_COLUMNS = [
   ['scenario_count', s => (Array.isArray(s.scenarios) ? s.scenarios.length : null)],
   ['no_trade_if', s => s.noTradeIf],
   ['max_trades', s => s.maxTrades],
+  // All accounts together; the limit is per account — see trades_by_account.
   ['trades_logged', s => s.tradesLogged],
-  // More trades logged than the plan allowed — on a blocked day, any at all.
-  ['over_limit', s => (s.maxTrades == null ? s.tradesLogged > 0 : s.tradesLogged > s.maxTrades)],
+  // JSON, as scenarios: [{"account_id":7,"account":"Lucid 50K","trades":2}].
+  ['trades_by_account', s => (Array.isArray(s.accounts)
+    ? JSON.stringify(s.accounts.map(a => ({ account_id: a.accountId, account: a.name, trades: a.tradesLogged })))
+    : null)],
+  // More trades logged than the plan allowed on any account — on a blocked
+  // day, any at all.
+  ['over_limit', s => overLimit(s)],
   ['opened_at', s => s.openedAt],
   ['closed_at', s => s.closedAt],
   ['followed_plan', s => s.followedPlan],
@@ -202,6 +214,12 @@ const REVIEW_COLUMNS = [
   ['written_at', r => r.writtenAt],
   ['last_edited_at', r => r.lastEditedAt],
 ]
+
+function overLimit(s) {
+  if (s.maxTrades == null) return s.tradesLogged > 0
+  if (s.allAccounts) return (s.accounts ?? []).some(a => a.tradesLogged > s.maxTrades)
+  return s.tradesLogged > s.maxTrades
+}
 
 export const SESSION_CSV_COLUMNS = SESSION_COLUMNS.map(([name]) => name)
 export const REVIEW_CSV_COLUMNS = REVIEW_COLUMNS.map(([name]) => name)

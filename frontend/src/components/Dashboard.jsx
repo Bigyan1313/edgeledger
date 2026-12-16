@@ -1,10 +1,24 @@
+import { useState } from 'react'
 import PnlCalendar from './PnlCalendar.jsx'
 import BalanceCard from './BalanceCard.jsx'
 import { RISKY_TECHNICAL_SETUPS } from '../constants/trade.js'
 import {
   TrendingUp, Target, Scale, Activity, AlertTriangle, LineChart, ShieldCheck, Layers,
-  PlusCircle, FileUp, ClipboardCheck, CalendarDays,
+  PlusCircle, FileUp, ClipboardCheck, CalendarDays, SlidersHorizontal,
 } from 'lucide-react'
+import { PERIODS, NO_ACCOUNT, DEFAULT_FILTER, filterTrades, describeFilter } from '../utils/dashboardFilter.js'
+import { isHiddenAccount } from '../constants/accounts.js'
+
+// The filter is a per-viewer convenience: remembered in this browser, and
+// the page works the same without it.
+const FILTER_KEY = 'edgeledger_dashboard_filter'
+function loadFilter() {
+  try {
+    const f = JSON.parse(localStorage.getItem(FILTER_KEY) ?? 'null')
+    if (f && Array.isArray(f.accounts) && PERIODS.some(p => p.value === f.period)) return { ...DEFAULT_FILTER, ...f }
+  } catch { /* unreadable or unavailable: start from everything */ }
+  return DEFAULT_FILTER
+}
 
 // Stats are computed over CLOSED trades only. An open Stage A entry has no
 // result yet, and folding it in as a zero would drag every average toward it.
@@ -60,20 +74,53 @@ function Stat({ label, value, sub, icon: Icon, color = 'text-bright' }) {
   )
 }
 
-export default function Dashboard({ trades, accounts = [], onGo }) {
-  const s = computeStats(trades)
+export default function Dashboard({ trades: allTrades, accounts = [], profile = null, onGo }) {
+  const [filter, setFilterState] = useState(loadFilter)
+  const setFilter = (f) => {
+    setFilterState(f)
+    try { localStorage.setItem(FILTER_KEY, JSON.stringify(f)) } catch { /* not remembered this time */ }
+  }
 
-  if (!s) return <EmptyDashboard openCount={trades.filter(t => t.entryStage === 'pending_exit').length} onGo={onGo} />
+  if (!computeStats(allTrades)) return <EmptyDashboard openCount={allTrades.filter(t => t.entryStage === 'pending_exit').length} onGo={onGo} />
+
+  // Every number below is over the chosen accounts and period.
+  const timeZone = profile?.timezone || undefined
+  const trades = filterTrades(allTrades, filter, { timeZone })
+  const s = computeStats(trades)
+  const shownAccounts = filter.accounts.length
+    ? accounts.filter(a => filter.accounts.includes(String(a.id)))
+    : accounts.filter(a => !isHiddenAccount(a))
+  const bar = (
+    <FilterBar filter={filter} onChange={setFilter} accounts={accounts}
+      hasNoAccount={allTrades.some(t => t.accountId == null)} closedCount={s?.totalTrades ?? 0} />
+  )
+
+  if (!s) {
+    return (
+      <div className="space-y-4">
+        {bar}
+        <section className="card p-6 text-center space-y-3">
+          <p className="text-sm text-faint">No closed trades for {describeFilter(filter, accounts)}.</p>
+          <button type="button" onClick={() => setFilter(DEFAULT_FILTER)}
+            className="text-sm px-4 py-2 rounded-xl border border-line bg-surface-2 text-faint hover:text-bright hover:bg-surface-3 transition-colors">
+            Show all accounts, all time
+          </button>
+        </section>
+      </div>
+    )
+  }
 
   const fmt = (n, d = 2) => n == null ? '—' : n.toFixed(d)
 
   return (
     <div className="space-y-4">
+      {bar}
+
       {/* Key stats grid */}
       <div className="grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] gap-3 items-start">
         <BalanceCard
           netPnl={s.netPnl}
-          accounts={accounts}
+          accounts={shownAccounts}
           openCount={trades.filter(t => t.entryStage === 'pending_exit').length}
           totalTrades={s.totalTrades}
         />
@@ -124,7 +171,7 @@ export default function Dashboard({ trades, accounts = [], onGo }) {
       </div>
 
       {/* Daily P&L calendar */}
-      <PnlCalendar trades={trades} />
+      <PnlCalendar trades={trades} timeZone={timeZone} />
 
       {/* Discipline mirror */}
       <DisciplineMirror trades={trades} />
@@ -132,6 +179,69 @@ export default function Dashboard({ trades, accounts = [], onGo }) {
       {/* Per-setup breakdown */}
       <SetupTable trades={trades} />
     </div>
+  )
+}
+
+// Which accounts and which stretch of time the numbers cover. Hidden accounts
+// can be chosen too — a blown account's trades are still worth reading — but
+// sit behind their own toggle so the everyday choice stays short.
+function FilterBar({ filter, onChange, accounts, hasNoAccount, closedCount }) {
+  const chosen = new Set(filter.accounts.map(String))
+  const active = accounts.filter(a => !isHiddenAccount(a))
+  const hidden = accounts.filter(isHiddenAccount)
+  const [showHidden, setShowHidden] = useState(() => hidden.some(a => chosen.has(String(a.id))))
+  const toggle = (id) => {
+    const next = new Set(chosen)
+    if (next.has(id)) next.delete(id); else next.add(id)
+    onChange({ ...filter, accounts: [...next] })
+  }
+
+  return (
+    <section className="card p-4 space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <SlidersHorizontal size={14} strokeWidth={2} className="text-violet-soft shrink-0" aria-hidden="true" />
+        <FilterChip on={chosen.size === 0} onClick={() => onChange({ ...filter, accounts: [] })}>All accounts</FilterChip>
+        {active.map(a => <FilterChip key={a.id} on={chosen.has(String(a.id))} onClick={() => toggle(String(a.id))}>{a.name}</FilterChip>)}
+        {showHidden && hidden.map(a => (
+          <FilterChip key={a.id} on={chosen.has(String(a.id))} onClick={() => toggle(String(a.id))}>
+            {a.name} <span className="opacity-70">· {a.status === 'blown' ? 'blown' : 'not using'}</span>
+          </FilterChip>
+        ))}
+        {hasNoAccount && <FilterChip on={chosen.has(NO_ACCOUNT)} onClick={() => toggle(NO_ACCOUNT)}>No account</FilterChip>}
+        {hidden.length > 0 && (
+          <button type="button" onClick={() => setShowHidden(v => !v)} className="text-xs text-muted hover:text-bright px-1">
+            {showHidden ? 'Fewer' : `+ ${hidden.length} hidden`}
+          </button>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <select value={filter.period} onChange={e => onChange({ ...filter, period: e.target.value })} aria-label="Period"
+          className="bg-surface-2 border border-line rounded-lg px-2.5 py-1.5 text-sm text-bright focus:outline-none focus:border-violet-soft/70">
+          {PERIODS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
+        </select>
+        {filter.period === 'custom' && (
+          <span className="flex items-center gap-1.5 text-sm text-muted">
+            <input type="date" value={filter.from} onChange={e => onChange({ ...filter, from: e.target.value })} aria-label="From"
+              className="bg-surface-2 border border-line rounded-lg px-2 py-1 text-sm text-bright [color-scheme:dark]" />
+            to
+            <input type="date" value={filter.to} onChange={e => onChange({ ...filter, to: e.target.value })} aria-label="To"
+              className="bg-surface-2 border border-line rounded-lg px-2 py-1 text-sm text-bright [color-scheme:dark]" />
+          </span>
+        )}
+        <span className="text-xs text-muted tnum sm:ml-auto">
+          {closedCount} closed trade{closedCount === 1 ? '' : 's'}
+        </span>
+      </div>
+    </section>
+  )
+}
+
+function FilterChip({ on, onClick, children }) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={on}
+      className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${on ? 'border-violet-soft/70 bg-violet/25 text-bright' : 'border-line bg-surface-2 text-muted hover:text-faint'}`}>
+      {children}
+    </button>
   )
 }
 

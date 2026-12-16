@@ -3,7 +3,6 @@ import {
   Moon, HeartPulse, Eye, GitBranch, OctagonX, Lock, Plus, Trash2,
   CheckCircle2, XCircle, ShieldAlert, ArrowRight, ClipboardCheck,
 } from 'lucide-react'
-import AccountSelector from './AccountSelector.jsx'
 import { sessionsApi, MAX_TRADES_CEILING, MIN_PLAN_TEXT, MAX_SCENARIOS, MARKET_SESSIONS, sessionLabel } from '../api/sessions.js'
 import ChartPicker, { Thumb } from './ChartPicker.jsx'
 
@@ -16,55 +15,58 @@ import ChartPicker, { Thumb } from './ChartPicker.jsx'
 
 const EMPTY_SCENARIO = { if: '', then: '' }
 
-export default function SessionPlan({ accounts, onAddAccount, onManageAccounts, onGoLog, activeAccountId, onAccountChange }) {
-  const [accountId, setAccountIdState] = useState(activeAccountId ?? accounts[0]?.id ?? null)
-  const setAccountId = (id) => { setAccountIdState(id); onAccountChange?.(id) }
-  // Each load is tagged with the account it was for, so switching accounts
-  // shows "loading" until the new answer arrives instead of the old account's
-  // plan — without clearing state from inside the effect.
-  const [loaded, setLoaded] = useState(null)
+// One plan covers every account: readiness is about the trader and the plan
+// is about the market. The trade limit is still each account's own.
+export default function SessionPlan({ accounts, onManageAccounts, onGoLog }) {
+  const [ctx, setCtx] = useState(null)
+  const [error, setError] = useState(null)
   const [history, setHistory] = useState([])
 
   useEffect(() => {
     let cancelled = false
-    Promise.all([sessionsApi.today(accountId), sessionsApi.list()])
-      .then(([today, list]) => { if (!cancelled) { setLoaded({ accountId, ctx: today, error: null }); setHistory(list) } })
-      .catch(err => { if (!cancelled) setLoaded({ accountId, ctx: null, error: err.message }) })
+    Promise.all([sessionsApi.today(), sessionsApi.list()])
+      .then(([today, list]) => { if (!cancelled) { setCtx(today); setHistory(list); setError(null) } })
+      .catch(err => { if (!cancelled) setError(err.message) })
     return () => { cancelled = true }
-  }, [accountId])
-
-  const current = loaded?.accountId === accountId ? loaded : null
-  const ctx = current?.ctx ?? null
-  const error = current?.error ?? null
+  }, [])
 
   const onSaved = (session) => {
-    setLoaded(l => ({ ...l, ctx: { ...l.ctx, session, gateActive: true } }))
+    setCtx(c => ({ ...c, session, gateActive: true }))
     setHistory(h => [session, ...h.filter(s => s.id !== session.id)])
   }
 
   return (
     <div className="max-w-2xl mx-auto space-y-6">
-      <div className="flex items-center justify-between gap-3 flex-wrap">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <h2 className="text-xl font-semibold text-bright tracking-tight flex items-center gap-2">
             <ClipboardCheck size={20} strokeWidth={2} className="text-violet-soft" />
             Session plan — before the open
           </h2>
           <p className="text-xs text-muted mt-1 tnum">
-            {ctx ? `${formatDay(ctx.today)} · ${ctx.timezone}` : ' '}
+            {ctx ? `${formatDay(ctx.today)} · ${ctx.timezone} · one plan for all your accounts` : ' '}
           </p>
         </div>
-        <AccountSelector accounts={accounts} value={accountId} onChange={setAccountId} onAdd={onAddAccount} onManage={onManageAccounts} />
+        <button type="button" onClick={onManageAccounts}
+          className="text-xs px-3 py-1.5 rounded-lg border border-line bg-surface-2 text-faint hover:text-bright hover:bg-surface-3 transition-colors">
+          {accounts.length} active account{accounts.length === 1 ? '' : 's'} · manage
+        </button>
       </div>
 
       {error && <Notice tone="loss">{error}</Notice>}
       {!error && !ctx && <p className="text-sm text-muted">Loading today…</p>}
 
-      {ctx && !ctx.session && (
-        <PreSessionForm key={accountId ?? 'none'} ctx={ctx} accountId={accountId} onSaved={onSaved} />
+      {ctx?.earlierPlans?.length > 0 && (
+        <Notice tone="warn" icon={ShieldAlert}>
+          Written earlier today, before one plan covered every account:{' '}
+          {ctx.earlierPlans.map(p => p.account?.name ?? 'no account').join(', ')}.
+          {ctx.earlierPlans.length === 1 ? ' That account keeps' : ' Those accounts keep'} that plan and its limit today.
+        </Notice>
       )}
+
+      {ctx && !ctx.session && <PreSessionForm ctx={ctx} onSaved={onSaved} />}
       {ctx?.session?.status === 'blocked' && <BlockedDay session={ctx.session} />}
-      {ctx?.session?.status === 'open' && <OpenDay session={ctx.session} onSaved={onSaved} onGoLog={() => onGoLog(accountId)} />}
+      {ctx?.session?.status === 'open' && <OpenDay session={ctx.session} onSaved={onSaved} onGoLog={onGoLog} onManageAccounts={onManageAccounts} />}
       {ctx?.session?.status === 'closed' && <ClosedDay session={ctx.session} />}
 
       {history.length > 0 && <RecentDays sessions={history} />}
@@ -74,7 +76,7 @@ export default function SessionPlan({ accounts, onAddAccount, onManageAccounts, 
 
 // --- before the plan exists -------------------------------------------------------
 
-function PreSessionForm({ ctx, accountId, onSaved }) {
+function PreSessionForm({ ctx, onSaved }) {
   const [sleepHours, setSleepHours] = useState('')
   const [fitToTrade, setFitToTrade] = useState(null)
   const [plan, setPlan] = useState({ marketSession: null, bias: null, wantToSee: '', noTradeIf: '', scenarios: [{ ...EMPTY_SCENARIO }], maxTrades: null, screenshots: [] })
@@ -99,7 +101,7 @@ function PreSessionForm({ ctx, accountId, onSaved }) {
   const submit = async (blocked) => {
     setSaving(true); setError(null); setFieldErrors({})
     try {
-      const readiness = { accountId, sleepHours: Number(sleepHours), fitToTrade }
+      const readiness = { sleepHours: Number(sleepHours), fitToTrade }
       const session = await sessionsApi.create(blocked ? readiness : {
         ...readiness,
         bias: plan.bias,
@@ -125,7 +127,7 @@ function PreSessionForm({ ctx, accountId, onSaved }) {
       {ctx.blockedElsewhere && (
         <Notice tone="loss" icon={ShieldAlert}>
           Today is already recorded as a no-trade day on <b>{ctx.blockedElsewhere}</b>. Readiness is
-          about you, not the account — that answer stands here too.
+          about you, not the account — that answer stands for the whole day.
         </Notice>
       )}
 
@@ -236,8 +238,8 @@ function PreSessionForm({ ctx, accountId, onSaved }) {
             <ChartPicker value={plan.screenshots} onChange={v => setP('screenshots', v)} label="Add chart" />
           </Field>
 
-          <Field label="Most trades today" error={fieldErrors.maxTrades}
-            hint={`${MAX_TRADES_CEILING} is the ceiling. It does not go higher.`}>
+          <Field label="Most trades per account today" error={fieldErrors.maxTrades}
+            hint={`${MAX_TRADES_CEILING} is the ceiling, on every account. It does not go higher.`}>
             <Segmented
               options={Array.from({ length: MAX_TRADES_CEILING }, (_, i) => ({ value: i + 1, label: String(i + 1) }))}
               value={plan.maxTrades} onChange={v => setP('maxTrades', v)} />
@@ -268,7 +270,7 @@ function PreSessionForm({ ctx, accountId, onSaved }) {
 
 // --- after the plan exists -----------------------------------------------------------
 
-function OpenDay({ session, onSaved, onGoLog }) {
+function OpenDay({ session, onSaved, onGoLog, onManageAccounts }) {
   const [closing, setClosing] = useState(false)
   const [chartError, setChartError] = useState(null)
 
@@ -278,18 +280,19 @@ function OpenDay({ session, onSaved, onGoLog }) {
     setChartError(null)
     try { onSaved(await sessionsApi.addCharts(session.id, urls)) } catch (err) { setChartError(err.message) }
   }
-  const capped = session.tradesLogged >= session.maxTrades
+  const accounts = session.accounts ?? []
+  const capped = accounts.length > 0 && accounts.every(a => !a.canTrade)
 
   return (
     <div className="space-y-6">
       <section className="card p-6 space-y-5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2 flex-wrap">
-            <StatusPill tone="gain" icon={Lock}>Locked · open</StatusPill>
-            <SessionTag value={session.marketSession} />
-          </div>
-          <TradeMeter used={session.tradesLogged} max={session.maxTrades} />
+        <div className="flex items-center gap-2 flex-wrap">
+          <StatusPill tone="gain" icon={Lock}>Locked · open</StatusPill>
+          <SessionTag value={session.marketSession} />
+          <span className="text-xs text-muted">max {session.maxTrades} per account</span>
         </div>
+
+        <AccountMeters session={session} onGoLog={onGoLog} onManageAccounts={onManageAccounts} />
 
         <PlanBody session={session} />
 
@@ -301,11 +304,11 @@ function OpenDay({ session, onSaved, onGoLog }) {
 
         {capped ? (
           <Notice tone="warn" icon={ShieldAlert}>
-            {session.maxTrades === 1 ? 'Your one trade' : `All ${session.maxTrades} trades`} for today {session.maxTrades === 1 ? 'is' : 'are'} used.
+            Every account has used its {session.maxTrades === 1 ? 'one trade' : `${session.maxTrades} trades`} for today.
             The day is done — close it out below.
           </Notice>
         ) : (
-          <button type="button" onClick={onGoLog}
+          <button type="button" onClick={() => onGoLog()}
             className="w-full py-2.5 rounded-xl border border-violet/40 bg-violet/15 text-violet-soft font-semibold hover:bg-violet/25 transition-colors flex items-center justify-center gap-2">
             Log a trade under this plan <ArrowRight size={15} strokeWidth={2.25} />
           </button>
@@ -385,15 +388,15 @@ function BlockedDay({ session }) {
 function ClosedDay({ session }) {
   return (
     <section className="card p-6 space-y-5">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-2 flex-wrap">
-          <StatusPill tone={session.followedPlan ? 'gain' : 'warn'} icon={session.followedPlan ? CheckCircle2 : XCircle}>
-            Closed · {session.followedPlan ? 'followed the plan' : 'did not follow the plan'}
-          </StatusPill>
-          <SessionTag value={session.marketSession} />
-        </div>
-        <TradeMeter used={session.tradesLogged} max={session.maxTrades} />
+      <div className="flex items-center gap-2 flex-wrap">
+        <StatusPill tone={session.followedPlan ? 'gain' : 'warn'} icon={session.followedPlan ? CheckCircle2 : XCircle}>
+          Closed · {session.followedPlan ? 'followed the plan' : 'did not follow the plan'}
+        </StatusPill>
+        <SessionTag value={session.marketSession} />
       </div>
+      {session.allAccounts
+        ? <AccountMeters session={session} />
+        : <TradeMeter used={session.tradesLogged} max={session.maxTrades} />}
       <PlanBody session={session} />
       {session.screenshots?.length > 0 && (
         <div className="flex flex-wrap gap-3">
@@ -443,15 +446,26 @@ function RecentDays({ sessions }) {
       <h3 className="text-sm font-medium text-faint mb-2">Recent days</h3>
       <div className="card divide-y divide-line-soft overflow-hidden">
         {sessions.slice(0, 14).map(s => (
-          <div key={s.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
-            <span className="text-faint tnum shrink-0 sm:w-28">{formatDay(s.sessionDate)}</span>
-            <span className="text-muted truncate flex-1 min-w-0">
-              {s.account?.name ?? 'No account'}{sessionLabel(s.marketSession) ? ` · ${sessionLabel(s.marketSession)}` : ''}
-            </span>
-            <span className="tnum text-muted shrink-0 text-right">
-              {s.status === 'blocked' ? '—' : `${s.tradesLogged}/${s.maxTrades}`}
-            </span>
-            <DayOutcome session={s} />
+          <div key={s.id} className="px-4 py-2.5 text-sm">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-faint tnum shrink-0 sm:w-28">{formatDay(s.sessionDate)}</span>
+              <span className="text-muted truncate flex-1 min-w-0">
+                {s.allAccounts ? 'All accounts' : (s.account?.name ?? 'No account')}{sessionLabel(s.marketSession) ? ` · ${sessionLabel(s.marketSession)}` : ''}
+              </span>
+              {!s.allAccounts && (
+                <span className="tnum text-muted shrink-0 text-right">
+                  {s.status === 'blocked' ? '—' : `${s.tradesLogged}/${s.maxTrades}`}
+                </span>
+              )}
+              <DayOutcome session={s} />
+            </div>
+            {s.allAccounts && s.status !== 'blocked' && (
+              <p className="text-xs text-muted tnum mt-0.5 sm:pl-[7.75rem] truncate">
+                {s.accounts?.length
+                  ? s.accounts.map(a => `${a.name} ${a.tradesLogged}/${s.maxTrades}`).join(' · ')
+                  : 'No trades'}
+              </p>
+            )}
           </div>
         ))}
       </div>
@@ -462,7 +476,10 @@ function RecentDays({ sessions }) {
 function DayOutcome({ session }) {
   if (session.status === 'blocked') return <span className="text-xs text-loss shrink-0 sm:w-28 text-right">no-trade day</span>
   if (session.status === 'open') return <span className="text-xs text-violet-soft shrink-0 sm:w-28 text-right">open</span>
-  if (session.tradesLogged > session.maxTrades) return <span className="text-xs text-loss shrink-0 sm:w-28 text-right">over the limit</span>
+  const over = session.allAccounts
+    ? (session.accounts ?? []).some(a => a.tradesLogged > session.maxTrades)
+    : session.tradesLogged > session.maxTrades
+  if (over) return <span className="text-xs text-loss shrink-0 sm:w-28 text-right">over the limit</span>
   return session.followedPlan
     ? <span className="text-xs text-gain shrink-0 sm:w-28 text-right">followed plan</span>
     : <span className="text-xs text-warn shrink-0 sm:w-28 text-right">broke plan</span>
@@ -485,6 +502,52 @@ function previewReadiness({ sleepHours, fitToTrade }, minSleep, blockedElsewhere
 function scenarioError(fieldErrors) {
   const key = Object.keys(fieldErrors).find(k => k.startsWith('scenarios.'))
   return key ? fieldErrors[key] : undefined
+}
+
+// Each account under the day's plan: its trades against the limit, and a way
+// to log the next one on it.
+function AccountMeters({ session, onGoLog, onManageAccounts }) {
+  const accounts = session.accounts ?? []
+  if (!accounts.length) {
+    return (
+      <p className="text-sm text-muted">
+        No active accounts.{onManageAccounts && <> <button type="button" onClick={onManageAccounts} className="text-violet-soft hover:text-bright">Add one</button> to trade under this plan.</>}
+      </p>
+    )
+  }
+  return (
+    <ul className="rounded-xl border border-line divide-y divide-line-soft">
+      {accounts.map(a => (
+        <li key={a.accountId ?? 'none'} className="flex items-center gap-3 px-3 py-2.5">
+          <span className="text-sm text-bright truncate flex-1 min-w-0">{a.name}</span>
+          <Pips used={a.tradesLogged} max={session.maxTrades} />
+          <span className={`text-xs tnum shrink-0 sm:w-24 text-right ${a.tradesLogged > session.maxTrades ? 'text-loss' : 'text-muted'}`}>
+            {a.tradesLogged > session.maxTrades
+              ? `${a.tradesLogged} — over`
+              : session.status === 'open' ? `${a.tradesRemaining} of ${session.maxTrades} left` : `${a.tradesLogged} of ${session.maxTrades}`}
+          </span>
+          {onGoLog && session.status === 'open' && (
+            <button type="button" disabled={!a.canTrade} onClick={() => onGoLog(a.accountId)}
+              className="text-xs px-2.5 py-1 rounded-lg border border-violet/40 bg-violet/15 text-violet-soft hover:bg-violet/25 disabled:opacity-30 disabled:hover:bg-violet/15 transition-colors shrink-0">
+              Log
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function Pips({ used, max }) {
+  return (
+    // The words beside it carry the same count, so on a phone the bars give
+    // way to the account's name.
+    <span className="hidden sm:flex gap-1 shrink-0" aria-hidden="true">
+      {Array.from({ length: Math.max(max, used) }, (_, i) => (
+        <span key={i} className={`h-2 w-5 rounded-full border border-line ${i >= max ? 'bg-loss' : i < used ? 'bg-violet-soft' : 'bg-white/15'}`} />
+      ))}
+    </span>
+  )
 }
 
 function TradeMeter({ used, max }) {

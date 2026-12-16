@@ -14,15 +14,15 @@ import { subscribe, canPromptInstall, promptInstall, isStandalone, isIos, isPhon
 // stand and offers the one next step. A new journal gets a getting-started
 // path instead of a page of zeros.
 export default function Home({ user, profile, accounts, trades, onGo }) {
-  const [sessions, setSessions] = useState(null)
+  const [day, setDay] = useState(null)
   const [review, setReview] = useState(null)
   const [standings, setStandings] = useState({})
 
   useEffect(() => {
     let cancelled = false
-    Promise.all([sessionsApi.list(), reviewsApi.today()])
-      .then(([list, r]) => { if (!cancelled) { setSessions(list); setReview(r) } })
-      .catch(() => { if (!cancelled) { setSessions([]); setReview(null) } })
+    Promise.all([sessionsApi.today(), reviewsApi.today()])
+      .then(([d, r]) => { if (!cancelled) { setDay(d); setReview(r) } })
+      .catch(() => { if (!cancelled) { setDay({ session: null, earlierPlans: [], gateActive: false }); setReview(null) } })
     for (const a of accounts.filter(x => x.startingBalance != null)) {
       accountsApi.standing(a.id).then(st => { if (!cancelled) setStandings(prev => ({ ...prev, [a.id]: st })) }).catch(() => {})
     }
@@ -33,11 +33,12 @@ export default function Home({ user, profile, accounts, trades, onGo }) {
   const hour = new Date().getHours()
   const greeting = hour < 5 ? 'Up late' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
 
-  // Plans are dated in the trader's own zone; today's are the newest dates.
-  const todayLocal = new Intl.DateTimeFormat('en-CA', { timeZone: profile?.timezone || undefined }).format(new Date())
-  const todays = (sessions ?? []).filter(s => s.sessionDate === todayLocal)
+  // Today's one plan, plus any per-account plan written before plans covered
+  // every account (only ever on the day that changed).
+  const todays = day ? [day.session, ...(day.earlierPlans ?? [])].filter(Boolean) : []
   const openTrades = trades.filter(t => t.entryStage === 'pending_exit')
-  const isNew = accounts.length === 0 || (trades.length === 0 && (sessions ?? []).length === 0)
+  const everPlanned = Boolean(day?.gateActive || day?.session)
+  const isNew = accounts.length === 0 || (trades.length === 0 && !everPlanned)
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -50,7 +51,7 @@ export default function Home({ user, profile, accounts, trades, onGo }) {
 
       <InstallHint />
 
-      {isNew && <GettingStarted accounts={accounts} trades={trades} sessions={sessions ?? []} onGo={onGo} />}
+      {isNew && <GettingStarted accounts={accounts} trades={trades} planned={everPlanned} onGo={onGo} />}
 
       <section className="card p-5 sm:p-6">
         <h2 className="text-xs font-medium uppercase tracking-wider text-muted mb-4">Today</h2>
@@ -58,7 +59,7 @@ export default function Home({ user, profile, accounts, trades, onGo }) {
           <Step
             n={1} icon={ClipboardCheck} title="Session plan"
             done={todays.length > 0}
-            detail={sessions === null ? 'Loading…' : planDetail(todays, accounts)}
+            detail={day === null ? 'Loading…' : planDetail(todays, accounts)}
             tone={todays.some(s => s.status === 'blocked') ? 'loss' : null}
             action={todays.length ? 'Open plan' : 'Write the plan'} onAction={() => onGo('session')}
           />
@@ -83,7 +84,7 @@ export default function Home({ user, profile, accounts, trades, onGo }) {
         <section className="card p-5 sm:p-6">
           <div className="flex items-center justify-between gap-3 mb-4">
             <h2 className="text-xs font-medium uppercase tracking-wider text-muted">Accounts</h2>
-            <button type="button" onClick={() => onGo('profile')} className="text-xs text-violet-soft hover:text-bright transition-colors">Manage</button>
+            <button type="button" onClick={() => onGo('accounts')} className="text-xs text-violet-soft hover:text-bright transition-colors">Manage</button>
           </div>
           <ul className="space-y-3">
             {accounts.map(a => <AccountLine key={a.id} account={a} standing={standings[a.id]} onGo={onGo} />)}
@@ -102,19 +103,23 @@ export default function Home({ user, profile, accounts, trades, onGo }) {
 }
 
 function planDetail(todays, accounts) {
-  if (!todays.length) return accounts.length ? 'No plan written today. Writing one turns on the 2-trade limit.' : 'Add an account first, then write your plan before the open.'
+  if (!todays.length) return accounts.length ? 'No plan written today. One plan covers all your accounts, 2 trades max on each.' : 'Add an account first, then write your plan before the open.'
   return todays.map(s => {
-    const where = [s.account?.name, sessionLabel(s.marketSession)].filter(Boolean).join(' · ')
+    const where = [s.allAccounts ? 'All accounts' : (s.account?.name ?? 'No account'), sessionLabel(s.marketSession)].filter(Boolean).join(' · ')
     if (s.status === 'blocked') return `${where}: no-trade day`
     if (s.status === 'closed') return `${where}: closed${s.followedPlan ? ', plan followed' : ', plan not followed'}`
+    if (s.allAccounts) {
+      const per = (s.accounts ?? []).map(a => `${a.name} ${a.tradesRemaining}/${s.maxTrades} left`)
+      return `${where}: locked${per.length ? ` — ${per.join(', ')}` : ''}`
+    }
     return `${where}: locked, ${s.tradesRemaining} of ${s.maxTrades} trade${s.maxTrades === 1 ? '' : 's'} left`
   }).join(' — ')
 }
 
 function tradeDetail(todays, openTrades) {
-  const used = todays.reduce((n, s) => n + (s.tradesLogged ?? 0), 0)
+  const used = todays.reduce((n, s) => n + (s.allAccounts ? (s.accounts ?? []).reduce((m, a) => m + a.tradesLogged, 0) : (s.tradesLogged ?? 0)), 0)
   const parts = []
-  if (todays.length) parts.push(`${used} logged under today's plan${todays.length > 1 ? 's' : ''}`)
+  if (todays.length) parts.push(`${used} logged under today's plan`)
   parts.push(openTrades.length ? `${openTrades.length} open, waiting for an exit` : 'none open')
   return parts.join(' · ')
 }
@@ -170,16 +175,16 @@ function AccountLine({ account, standing, onGo }) {
         <span className={`text-sm tnum min-w-0 sm:truncate ${tone}`}>{text}</span>
       </div>
       {!standing?.configured && (
-        <button type="button" onClick={() => onGo('profile')} className="text-xs text-violet-soft hover:text-bright shrink-0">Set up</button>
+        <button type="button" onClick={() => onGo('accounts')} className="text-xs text-violet-soft hover:text-bright shrink-0">Set up</button>
       )}
     </li>
   )
 }
 
-function GettingStarted({ accounts, trades, sessions, onGo }) {
+function GettingStarted({ accounts, trades, planned, onGo }) {
   const steps = [
-    { done: accounts.length > 0 && accounts.some(a => a.startingBalance != null), text: 'Add your account and its loss rules', hint: 'Starting balance, daily loss limit, drawdown — so the journal can show how far you are from losing it.', tab: 'profile', action: 'Accounts' },
-    { done: sessions.length > 0, text: 'Write your first session plan', hint: 'Before the open: sleep and readiness, what you want to see, if/then, and your 1–2 trade limit.', tab: 'session', action: 'Session plan' },
+    { done: accounts.length > 0 && accounts.some(a => a.startingBalance != null), text: 'Add your account and its loss rules', hint: 'Starting balance, daily loss limit, drawdown — so the journal can show how far you are from losing it.', tab: 'accounts', action: 'Accounts' },
+    { done: planned, text: 'Write your first session plan', hint: 'Before the open: sleep and readiness, what you want to see, if/then, and your 1–2 trade limit on each account.', tab: 'session', action: 'Session plan' },
     { done: trades.length > 0, text: 'Log or import your first trade', hint: 'Type it in, read it from a broker screenshot, or import your Tradovate Performance CSV.', tab: 'log', action: 'Log trade' },
   ]
   return (

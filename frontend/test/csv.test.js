@@ -254,6 +254,27 @@ test('a blocked day exports empty plan cells, never "null"', () => {
   assert.equal(row.blocked_reasons, 'Slept 4.5h — the floor is 6h.')
 })
 
+test('a plan for every account exports each account\'s count, and judges the limit per account', () => {
+  const day = {
+    ...OPEN_DAY, allAccounts: true, accountId: null, account: null, maxTrades: 2, tradesLogged: 3,
+    accounts: [{ accountId: 7, name: 'Lucid 50K', tradesLogged: 2 }, { accountId: 8, name: 'Tradeify, 50K', tradesLogged: 1 }],
+  }
+  const [row] = table(sessionsToCsv([day]))
+  assert.equal(row.all_accounts, 'true')
+  assert.equal(row.account_name, 'All accounts')
+  assert.equal(row.over_limit, 'false', 'three trades across two accounts is within two each')
+  assert.deepEqual(JSON.parse(row.trades_by_account), [
+    { account_id: 7, account: 'Lucid 50K', trades: 2 },
+    { account_id: 8, account: 'Tradeify, 50K', trades: 1 },
+  ])
+  const over = { ...day, accounts: [{ accountId: 7, name: 'Lucid 50K', tradesLogged: 3 }] }
+  assert.equal(table(sessionsToCsv([over]))[0].over_limit, 'true')
+})
+
+test('a trade added from a broker export says so', () => {
+  assert.ok(CSV_COLUMNS.includes('import_source'))
+})
+
 test('the session label and chart count travel with each session', () => {
   const [row] = table(sessionsToCsv([{ ...OPEN_DAY, marketSession: 'new_york', screenshotCount: 2 }]))
   assert.equal(row.market_session, 'new_york')

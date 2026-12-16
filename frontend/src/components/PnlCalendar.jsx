@@ -1,19 +1,25 @@
 import { useState, useMemo } from 'react'
 import { ChevronLeft, ChevronRight, CalendarDays } from 'lucide-react'
+import { localDay } from '../utils/dashboardFilter.js'
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
-// Bucket key for a trade's LOCAL calendar day.
+// Bucket key for a trade's calendar day in the trader's zone — the same day
+// the dashboard's period filter puts it on. Months are 0-based, as in Date.
 const dayKey = (y, m, d) => `${y}-${m}-${d}`
+const partsOf = (iso, timeZone) => {
+  const [y, m, d] = localDay(iso, timeZone).split('-').map(Number)
+  return { y, m: m - 1, d }
+}
 
-export default function PnlCalendar({ trades }) {
-  // Aggregate trades by local day: { pnl, count, wins, losses }.
+export default function PnlCalendar({ trades, timeZone }) {
+  // Aggregate trades by day: { pnl, count, wins, losses }.
   const byDay = useMemo(() => {
     const map = {}
     for (const t of trades) {
       if (t.pnl == null) continue
-      const d = new Date(t.entryTimeUtc)
-      const k = dayKey(d.getFullYear(), d.getMonth(), d.getDate())
+      const { y, m, d } = partsOf(t.entryTimeUtc, timeZone)
+      const k = dayKey(y, m, d)
       if (!map[k]) map[k] = { pnl: 0, count: 0, wins: 0, losses: 0 }
       map[k].pnl += t.pnl
       map[k].count++
@@ -21,18 +27,14 @@ export default function PnlCalendar({ trades }) {
       else if (t.outcome === 'Loss') map[k].losses++
     }
     return map
-  }, [trades])
+  }, [trades, timeZone])
 
   // Start on the most recent trade's month so data is visible immediately.
-  const latest = useMemo(() => {
-    if (!trades.length) return new Date()
-    return trades.reduce((acc, t) => {
-      const d = new Date(t.entryTimeUtc)
-      return d > acc ? d : acc
-    }, new Date(0))
-  }, [trades])
-
-  const [view, setView] = useState(() => ({ year: latest.getFullYear(), month: latest.getMonth() }))
+  const [view, setView] = useState(() => {
+    const latest = trades.reduce((acc, t) => (new Date(t.entryTimeUtc) > acc ? new Date(t.entryTimeUtc) : acc), new Date(0))
+    const { y, m } = partsOf(trades.length ? latest : new Date(), timeZone)
+    return { year: y, month: m }
+  })
   const { year, month } = view
 
   const first = new Date(year, month, 1)

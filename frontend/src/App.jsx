@@ -15,7 +15,8 @@ import Profile from './components/Profile.jsx'
 import SessionPlan from './components/SessionPlan.jsx'
 import PriceActionReview from './components/PriceActionReview.jsx'
 import EdgeChat from './components/EdgeChat.jsx'
-import AccountRules from './components/AccountRules.jsx'
+import Accounts from './components/Accounts.jsx'
+import { isHiddenAccount } from './constants/accounts.js'
 import Home from './components/Home.jsx'
 import TradovateImport from './components/TradovateImport.jsx'
 import { FileUp } from 'lucide-react'
@@ -47,9 +48,10 @@ export default function App() {
   const [amendmentsTrade, setAmendmentsTrade] = useState(null)
 
   const [importing, setImporting] = useState(false)
+  const [importAccountId, setImportAccountId] = useState(null)
 
-  // The account being worked on, shared by the Session and Log Trade tabs so a
-  // trade logged "under this plan" starts on the plan's account.
+  // The account being worked on, shared by the Session and Log Trade tabs so
+  // "Log" beside an account on the day's plan opens the entry form on it.
   const [activeAccountId, setActiveAccountId] = useState(null)
 
   // Whether today's price action review is open and unwritten — the dot on
@@ -148,14 +150,16 @@ export default function App() {
   // Clicking any nav tab abandons whatever was in progress.
   const handleNavChange = (newTab) => {
     clearWork()
-    // Opening the session plan picks a working account if none is chosen yet,
-    // so the Log Trade tab that follows is on the same one.
-    if (newTab === 'session' && activeAccountId == null && accounts.length) {
-      setActiveAccountId(accounts[0].id)
-    }
     setReviewCheck(c => c + 1)
     setTab(newTab)
   }
+
+  // Hidden accounts (blown, not in use) stay out of everything that picks an
+  // account for new work. History, the stats and the import still see them.
+  const activeAccounts = accounts.filter(a => !isHiddenAccount(a))
+  const workingAccountId = activeAccounts.some(a => a.id === activeAccountId) ? activeAccountId : null
+  const updateAccount = (a) => setAccounts(prev => prev.map(x => (x.id === a.id ? a : x)))
+  const openImport = (accountId) => { setImportAccountId(accountId ?? null); setImporting(true) }
 
   const handleDeleted = (id) => {
     setTrades(prev => prev.filter(t => t.id !== id))
@@ -185,10 +189,10 @@ export default function App() {
         {!error && (
           <>
             {tab === 'home' && (
-              <Home user={user} profile={profile} accounts={accounts} trades={trades} onGo={handleNavChange} />
+              <Home user={user} profile={profile} accounts={activeAccounts} trades={trades} onGo={handleNavChange} />
             )}
 
-            {tab === 'dashboard' && <Dashboard trades={trades} accounts={accounts} onGo={handleNavChange} />}
+            {tab === 'dashboard' && <Dashboard trades={trades} accounts={accounts} profile={profile} onGo={handleNavChange} />}
 
             {tab === 'log' && (
               stageBTrade ? (
@@ -202,14 +206,15 @@ export default function App() {
                 <TradeForm
                   key={amendingTrade?.id ?? 'new'}
                   amendTrade={amendingTrade}
-                  accounts={accounts}
+                  accounts={amendingTrade ? accounts : activeAccounts}
                   onAddAccount={handleAddAccount}
                   onCreated={handleCreated}
                   onAmended={handleAmended}
                   onCancelAmend={() => { clearWork(); setTab('history') }}
                   onGoSession={() => { clearWork(); setTab('session') }}
-                  onGoProfile={() => { clearWork(); setTab('profile') }}
-                  activeAccountId={activeAccountId}
+                  onGoProfile={() => { clearWork(); setTab('accounts') }}
+                  onImportCsv={openImport}
+                  activeAccountId={workingAccountId}
                   onAccountChange={setActiveAccountId}
                   profile={profile}
                 />
@@ -221,7 +226,7 @@ export default function App() {
                 <div className="flex items-center justify-between gap-3 mb-6 flex-wrap">
                   <h2 className="text-xl font-semibold text-bright tracking-tight">Trade History</h2>
                   <div className="flex items-center gap-4 flex-wrap">
-                    <button type="button" onClick={() => setImporting(true)}
+                    <button type="button" onClick={() => openImport(workingAccountId)}
                       className="text-sm px-3 py-2 rounded-xl border border-violet/40 bg-violet/15 text-violet-soft hover:bg-violet/25 transition-colors inline-flex items-center gap-1.5">
                       <FileUp size={14} strokeWidth={2} />Import Tradovate
                     </button>
@@ -261,12 +266,9 @@ export default function App() {
 
             {tab === 'session' && (
               <SessionPlan
-                accounts={accounts}
-                onAddAccount={handleAddAccount}
-                onManageAccounts={() => handleNavChange('profile')}
-                activeAccountId={activeAccountId}
-                onAccountChange={setActiveAccountId}
-                onGoLog={(accountId) => { setActiveAccountId(accountId); setTab('log') }}
+                accounts={activeAccounts}
+                onManageAccounts={() => handleNavChange('accounts')}
+                onGoLog={(accountId) => { if (accountId !== undefined) setActiveAccountId(accountId); handleNavChange('log') }}
               />
             )}
 
@@ -274,12 +276,9 @@ export default function App() {
 
             {tab === 'calc' && <Calculators defaultRiskPercent={profile?.defaultRiskPercent} />}
 
-            {tab === 'profile' && (
-              <>
-                <Profile onSaved={setProfile} />
-                <AccountRules accounts={accounts} onUpdated={(a) => setAccounts(prev => prev.map(x => (x.id === a.id ? a : x)))} />
-              </>
-            )}
+            {tab === 'accounts' && <Accounts accounts={accounts} onAdd={handleAddAccount} onUpdated={updateAccount} />}
+
+            {tab === 'profile' && <Profile onSaved={setProfile} />}
           </>
         )}
       </main>
@@ -289,6 +288,7 @@ export default function App() {
       {importing && (
         <TradovateImport
           accounts={accounts}
+          initialAccountId={importAccountId}
           onClose={() => setImporting(false)}
           onApplied={() => tradesApi.list({ includeLegacy }).then(setTrades).catch(() => {})}
         />

@@ -1,28 +1,8 @@
 import { useEffect, useState } from 'react'
-import { ShieldAlert } from 'lucide-react'
+import { ChevronDown, EyeOff } from 'lucide-react'
 import { accountsApi, DRAWDOWN_TYPES } from '../api/accounts.js'
 import { money } from '../utils/money.js'
 import { PROP_FIRMS } from '../constants/accounts.js'
-
-// Each account's loss rules, as the firm states them. The journal uses them
-// to say, at entry, how far the account is from being lost.
-export default function AccountRules({ accounts, onUpdated }) {
-  if (!accounts.length) return null
-  return (
-    <section className="max-w-2xl mx-auto mt-10 space-y-4">
-      <div>
-        <h2 className="text-lg font-semibold text-bright tracking-tight flex items-center gap-2">
-          <ShieldAlert size={18} strokeWidth={2} className="text-violet-soft" /> Accounts
-        </h2>
-        <p className="text-xs text-muted mt-1">
-          Each account's details and its firm's loss rules. Log Trade uses the rules to show how far the
-          account is from being lost — and what the trade you are about to take would leave.
-        </p>
-      </div>
-      {accounts.map(a => <AccountCard key={a.id} account={a} onUpdated={onUpdated} />)}
-    </section>
-  )
-}
 
 const toForm = (a) => ({
   name: a.name ?? '',
@@ -35,7 +15,12 @@ const toForm = (a) => ({
   drawdownLockBalance: a.drawdownLockBalance ?? '',
 })
 
-function AccountCard({ account, onUpdated }) {
+// One account: its name and distance to losing at a glance, the full form
+// for its details and the firm's loss rules behind Edit, and Hide for an
+// account that is blown or no longer used.
+export function AccountCard({ account, onUpdated, startOpen = false }) {
+  const [open, setOpen] = useState(startOpen)
+  const [hiding, setHiding] = useState(false)
   const [form, setForm] = useState(() => toForm(account))
   const [standing, setStanding] = useState(null)
   const [saving, setSaving] = useState(false)
@@ -73,14 +58,55 @@ function AccountCard({ account, onUpdated }) {
     }
   }
 
+  const hide = async (status) => {
+    setSaving(true)
+    try { onUpdated(await accountsApi.update(account.id, { status })) } catch (err) {
+      setFieldErrors({ _: err.message }); setSaving(false)
+    }
+  }
+
   const trailing = form.drawdownType === 'eod_trailing' || form.drawdownType === 'intraday_trailing'
+  const firm = account.mode === 'Demo' ? (account.propFirm || 'Demo') : 'Live'
 
   return (
-    <div className="card p-5 space-y-4">
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <p className="font-semibold text-bright">{account.name}</p>
-        <StandingLine standing={standing} />
+    <div className="card p-4 sm:p-5 space-y-4">
+      <div className="flex items-start gap-3">
+        <div className="flex-1 min-w-0">
+          <p className="font-semibold text-bright truncate">{account.name} <span className="text-xs font-normal text-muted">· {firm}</span></p>
+          <StandingLine standing={standing} />
+        </div>
+        <button type="button" onClick={() => { setHiding(h => !h); setOpen(false) }} aria-expanded={hiding}
+          className="shrink-0 text-xs px-2.5 py-1.5 rounded-lg border border-line bg-surface-2 text-faint hover:text-bright hover:bg-surface-3 transition-colors inline-flex items-center gap-1">
+          <EyeOff size={13} strokeWidth={2} /> Hide
+        </button>
+        <button type="button" onClick={() => { setOpen(o => !o); setHiding(false) }} aria-expanded={open}
+          className="shrink-0 text-xs px-2.5 py-1.5 rounded-lg border border-violet/40 bg-violet/15 text-violet-soft hover:bg-violet/25 transition-colors inline-flex items-center gap-1">
+          {open ? 'Done' : 'Edit'} <ChevronDown size={13} strokeWidth={2.25} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+        </button>
       </div>
+
+      {hiding && (
+        <div className="rounded-xl border border-line bg-surface-2/60 px-3 py-3 space-y-2.5">
+          <p className="text-sm text-faint">
+            Hide <b className="text-bright">{account.name}</b>? It leaves the pickers and the day's plan. Its trades stay in
+            History and can still be counted in the stats; it can be shown again any time.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={saving} onClick={() => hide('blown')}
+              className="text-sm px-3 py-1.5 rounded-lg border border-loss/50 bg-loss-bg/70 text-loss hover:bg-loss/20 disabled:opacity-50 transition-colors">
+              Blown — hide it
+            </button>
+            <button type="button" disabled={saving} onClick={() => hide('inactive')}
+              className="text-sm px-3 py-1.5 rounded-lg border border-line bg-surface-3 text-bright hover:brightness-110 disabled:opacity-50 transition">
+              Not using it — hide it
+            </button>
+            <button type="button" onClick={() => setHiding(false)} className="text-sm px-3 py-1.5 text-muted hover:text-bright">Cancel</button>
+          </div>
+          {fieldErrors._ && <p className="text-xs text-red-400">{fieldErrors._}</p>}
+        </div>
+      )}
+
+      {open && <>
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
         <Field label="Name" error={fieldErrors.name}>
           <input value={form.name} onChange={e => set('name', e.target.value)} className={inputCls(fieldErrors.name)} />
@@ -132,16 +158,17 @@ function AccountCard({ account, onUpdated }) {
         </button>
         {saved && <span className="text-sm text-gain">Saved</span>}
       </div>
+      </>}
     </div>
   )
 }
 
 function StandingLine({ standing }) {
   if (!standing) return null
-  if (!standing.configured) return <span className="text-xs text-muted">Set a starting balance to track it</span>
+  if (!standing.configured) return <span className="block text-xs text-muted mt-0.5">Set a starting balance to track it</span>
   const tone = standing.status === 'breached' || standing.status === 'danger' ? 'text-loss' : 'text-faint'
   return (
-    <span className={`text-xs tnum ${tone}`}>
+    <span className={`block text-xs tnum mt-0.5 ${tone}`}>
       Balance {money(standing.balance)}
       {standing.room != null && <> · <b className="font-semibold">{money(standing.room)}</b> to the {standing.binding === 'daily' ? 'daily limit' : 'drawdown floor'}</>}
     </span>

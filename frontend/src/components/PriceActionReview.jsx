@@ -410,7 +410,7 @@ function PlanReference({ plans, title, flat = false }) {
       {plans.map(p => (
         <div key={p.id} className="space-y-2 text-sm">
           {(plans.length > 1 || p.marketSession) && (
-            <p className="text-xs text-muted">{[plans.length > 1 && (p.account?.name ?? 'No account'), sessionLabel(p.marketSession) && `${sessionLabel(p.marketSession)} session`].filter(Boolean).join(' · ')}</p>
+            <p className="text-xs text-muted">{[plans.length > 1 && (p.allAccounts ? 'All accounts' : (p.account?.name ?? 'No account')), sessionLabel(p.marketSession) && `${sessionLabel(p.marketSession)} session`].filter(Boolean).join(' · ')}</p>
           )}
           <p className="text-bright"><Eye size={13} strokeWidth={2.25} className="inline -mt-0.5 mr-1.5 text-muted" />{p.wantToSee}</p>
           <ul className="space-y-1">

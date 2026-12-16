@@ -118,6 +118,18 @@ describe('account rules and standing', () => {
     assert.equal((await api(`/accounts/${lucid.id}`, { method: 'PUT', body: { name: '  ' } })).status, 400)
   })
 
+  test('a blown or unused account is hidden by status, not deleted, and can come back', async () => {
+    const blown = await api(`/accounts/${lucid.id}`, { method: 'PUT', body: { status: 'blown' } })
+    assert.equal(blown.status, 200)
+    assert.equal(blown.body.status, 'blown')
+    assert.ok(blown.body.statusChangedAt)
+    assert.equal((await api('/accounts')).body.find(a => a.id === lucid.id)?.status, 'blown', 'still listed, marked')
+    assert.equal((await api(`/accounts/${lucid.id}`, { method: 'PUT', body: { status: 'deleted' } })).status, 400)
+    const back = await api(`/accounts/${lucid.id}`, { method: 'PUT', body: { status: 'active' } })
+    assert.equal(back.body.status, 'active')
+    await assert.rejects(prisma.account.update({ where: { id: lucid.id }, data: { status: 'gone' } }), /Account_status_check/)
+  })
+
   test('clearing the drawdown clears both halves together', async () => {
     const { status, body } = await api(`/accounts/${lucid.id}`, {
       method: 'PUT', body: { maxDrawdown: '', drawdownType: '', drawdownLockBalance: '' },

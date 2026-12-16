@@ -63,10 +63,10 @@ export async function gatherCoachData(prisma, userId, now = new Date()) {
   const [sessions, accounts, recent, reviews, writtenToday] = await Promise.all([
     prisma.tradingSession.findMany({
       where: { userId, sessionDate: today },
-      include: { account: { select: { name: true } } },
+      include: { account: { select: { name: true } }, accountTrades: true },
       orderBy: { openedAt: 'asc' },
     }),
-    prisma.account.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } }),
+    prisma.account.findMany({ where: { userId, status: 'active' }, orderBy: { createdAt: 'asc' } }),
     prisma.trade.findMany({ where: { userId, schemaVersion: 2 }, orderBy: { entryTimeUtc: 'desc' }, take: 15 }),
     prisma.priceActionReview.findMany({ where: { userId }, orderBy: [{ reviewDate: 'desc' }, { writtenAt: 'desc' }], take: 5 }),
     prisma.priceActionReview.count({ where: { userId, reviewDate: window.reviewDate } }),
@@ -81,8 +81,13 @@ export async function gatherCoachData(prisma, userId, now = new Date()) {
     standings.push({ name: account.name, standing: computeStanding({ account, trades, now, timeZone: timezone }) })
   }
 
+  // An all-accounts plan's count is per account; name each one.
+  const withUsage = sessions.map(s => (s.allAccounts
+    ? { ...s, usage: accounts.map(a => ({ name: a.name, tradesLogged: s.accountTrades.find(r => r.accountKey === a.id)?.tradesLogged ?? 0 })) }
+    : s))
+
   return {
-    now, timezone, today, profile, sessions, standings,
+    now, timezone, today, profile, sessions: withUsage, standings,
     trades: recent.map(serializeTrade),
     reviews,
     reviewWindow: { state: window.state, opensAt: window.opensAt, writtenToday: writtenToday > 0 },

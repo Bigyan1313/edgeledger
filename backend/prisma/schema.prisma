@@ -87,6 +87,12 @@ model Account {
   drawdownType        String? // static | eod_trailing | intraday_trailing
   drawdownLockBalance Float? // a trailing floor stops rising at this balance
 
+  // active | blown | inactive. A blown or unused account is hidden from the
+  // pickers and the day's plan, never deleted: its trades still count in the
+  // history and the stats.
+  status          String    @default("active")
+  statusChangedAt DateTime?
+
   createdAt       DateTime @default(now())
   trades          Trade[]
   sessions        TradingSession[]
@@ -200,6 +206,11 @@ model Trade {
   session        TradingSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
   ruleViolations String[]        @default([])
 
+  // Set on a trade added from a broker export rather than journaled at the
+  // time: tradovate_csv. Null for every journaled trade. Such a trade has no
+  // plan, stop or setup behind it — it records what happened, not a decision.
+  importSource String?
+
   createdAt DateTime @default(now())
 
   // Task 1 — a position ID identifies one position exactly once. Scoped to the
@@ -243,6 +254,13 @@ model TradingSession {
   accountId Int?
   account   Account? @relation(fields: [accountId], references: [id], onDelete: SetNull)
 
+  // One plan covers every account: the plan is about the trader and the
+  // market, and readiness is about the person. Such a plan has no account.
+  // Plans written before this were per account (allAccounts false) and keep
+  // governing their own account on their own day. One all-accounts plan per
+  // day is enforced by a partial unique index in the migration.
+  allAccounts Boolean @default(false)
+
   // The trading day as a local calendar date, and the zone it was computed in.
   // Stored as text because a "day" is not an instant: 9:30 in New York and
   // 9:30 in Kathmandu are the same date in neither UTC nor each other.
@@ -279,8 +297,10 @@ model TradingSession {
 
   // Trades logged under this plan. Only ever incremented: deleting a trade
   // from the journal does not un-take it at the broker, so it must not hand
-  // back a slot under the cap.
-  tradesLogged Int @default(0)
+  // back a slot under the cap. This is all accounts together; the cap itself
+  // is per account — see SessionAccountTrades.
+  tradesLogged  Int                    @default(0)
+  accountTrades SessionAccountTrades[]
 
   // open | blocked | closed. Blocked is decided once, at write time, by the
   // readiness check — and it is final for the day.
@@ -296,10 +316,24 @@ model TradingSession {
   trades    Trade[]
   createdAt DateTime @default(now())
 
-  // One plan per account per day. Postgres treats NULLs as distinct, so the
-  // no-account case is enforced in the route rather than here.
+  // One plan per account per day, for the older per-account plans. Postgres
+  // treats NULLs as distinct, so one all-accounts plan per day is a partial
+  // unique index in migration 20261216090000, which Prisma cannot express.
   @@unique([userId, accountId, sessionDate])
   @@index([userId, sessionDate])
+}
+
+// The trade count under a plan, per account — "max 2 trades an account, no
+// matter what". accountKey is the account's id, or 0 for trades logged with
+// no account. Incremented in the same statement that checks the cap, so two
+// saves at once cannot both take the last slot; never decremented.
+model SessionAccountTrades {
+  sessionId    Int
+  session      TradingSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  accountKey   Int
+  tradesLogged Int            @default(0)
+
+  @@id([sessionId, accountKey])
 }
 
 // The day's price action, reviewed once the morning has played out.

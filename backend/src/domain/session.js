@@ -50,7 +50,7 @@ export const BEFORE_PLAN_TOLERANCE_MS = 2 * 60 * 1000
 // the trader reads at the moment the journal refuses — so they say what
 // happened, not what to feel about it.
 export const VIOLATIONS = {
-  no_session_plan: 'No session plan was written for this account today.',
+  no_session_plan: 'No session plan was written for today.',
   trading_while_blocked: 'Today was recorded as a no-trade day by the readiness check.',
   after_session_closed: "Today's session was already closed out.",
   over_trade_cap: "This exceeds the plan's trade limit for the day.",
@@ -235,14 +235,17 @@ export function validateClose(input) {
 // `blockedElsewhere` matters for an account with no plan of its own: if the
 // trader was ruled out on another account today, the honest reason this trade
 // is refused is that it is a no-trade day — not merely that a plan is missing.
-export function evaluateTrade({ gateActive, session, entryTimeUtc, blockedElsewhere = false }) {
+//
+// `accountTrades` is how many trades this account has already logged under
+// the plan: one plan covers every account, and the cap is per account.
+export function evaluateTrade({ gateActive, session, accountTrades = session?.tradesLogged ?? 0, entryTimeUtc, blockedElsewhere = false }) {
   if (!gateActive) return []
   if (!session) return blockedElsewhere ? ['trading_while_blocked'] : ['no_session_plan']
   if (session.status === 'blocked') return ['trading_while_blocked']
   if (session.status === 'closed') return ['after_session_closed']
 
   const violations = []
-  if (session.tradesLogged >= session.maxTrades) violations.push('over_trade_cap')
+  if (accountTrades >= session.maxTrades) violations.push('over_trade_cap')
 
   const entry = new Date(entryTimeUtc).getTime()
   const opened = new Date(session.openedAt).getTime()
@@ -255,21 +258,38 @@ export function describeViolations(codes) {
   return codes.map(code => ({ code, message: VIOLATIONS[code] ?? code }))
 }
 
+const slotsLeft = (session, used) => (session.status === 'open' ? Math.max(0, session.maxTrades - used) : 0)
+
 // What the client needs to render a session, beyond its columns. Lists pass
 // summary: true and get a count instead of the images.
-export function serializeSession(session, { summary = false } = {}) {
+//
+// An all-accounts plan has no single count to report: `usage` gives each
+// account's, as [{ accountId, name, status, tradesLogged }], and each comes
+// back with its own slots left. tradesLogged on the plan itself stays the
+// total across accounts.
+export function serializeSession(session, { summary = false, usage = null } = {}) {
   if (!session) return null
-  if (summary) {
-    const { screenshots, ...rest } = session
-    return serializeSession({ ...rest, screenshotCount: screenshots?.length ?? 0 })
+  const { accountTrades: _counts, screenshots, ...rest } = session
+  const base = {
+    ...rest,
+    ...(summary ? {} : { screenshots }),
+    screenshotCount: session.screenshotCount ?? screenshots?.length ?? 0,
   }
-  const tradesRemaining = session.status === 'open'
-    ? Math.max(0, session.maxTrades - session.tradesLogged)
-    : 0
-  return {
-    ...session,
-    screenshotCount: session.screenshotCount ?? session.screenshots?.length ?? 0,
-    tradesRemaining,
-    canTrade: tradesRemaining > 0,
+  if (session.allAccounts) {
+    const accounts = (usage ?? []).map(u => {
+      const left = slotsLeft(session, u.tradesLogged)
+      return { ...u, tradesRemaining: left, canTrade: left > 0 }
+    })
+    return { ...base, accounts, tradesRemaining: null, canTrade: session.status === 'open' }
   }
+  const tradesRemaining = slotsLeft(session, session.tradesLogged)
+  return { ...base, tradesRemaining, canTrade: tradesRemaining > 0 }
+}
+
+// The plan as it applies to one account: that account's count and slots, for
+// the trade entry screen and the refusal it shows.
+export function serializeGate(session, accountTrades) {
+  if (!session) return null
+  const left = slotsLeft(session, accountTrades)
+  return { ...serializeSession(session), tradesLogged: accountTrades, tradesRemaining: left, canTrade: left > 0 }
 }

@@ -26,17 +26,26 @@ export function formatCoachContext({ now, timezone, today, profile, sessions, st
 
   add('', '## Today\'s session plans')
   if (!sessions.length) {
-    add('No plan written today on any account. If session rules are on, a trade logged now is refused as "no session plan".')
+    add('No plan written today. If session rules are on, a trade logged now is refused as "no session plan".')
   }
   for (const s of sessions) {
-    const acct = s.account?.name ?? 'no account'
+    const acct = s.allAccounts ? 'All accounts' : (s.account?.name ?? 'no account')
     if (s.status === 'blocked') {
       add(`- ${acct}: NO-TRADE DAY (readiness failed). Reasons: ${s.blockedReasons.join(' ')}`)
       continue
     }
-    const left = s.status === 'open' ? Math.max(0, s.maxTrades - s.tradesLogged) : 0
     const label = { asia: 'Asia', london: 'London', new_york: 'New York' }[s.marketSession]
-    add(`- ${acct}${label ? ` (${label} session)` : ''}: ${s.status}. Trades used ${s.tradesLogged} of ${s.maxTrades}; ${left} left.${s.tradesLogged > s.maxTrades ? ' OVER THE LIMIT.' : ''}`)
+    if (s.allAccounts) {
+      // One plan, a separate limit on each account.
+      const per = (s.usage ?? []).map(u => {
+        const left = s.status === 'open' ? Math.max(0, s.maxTrades - u.tradesLogged) : 0
+        return `${clip(u.name, 40)} ${u.tradesLogged} of ${s.maxTrades} (${left} left)${u.tradesLogged > s.maxTrades ? ' OVER THE LIMIT' : ''}`
+      })
+      add(`- ${acct}${label ? ` (${label} session)` : ''}: ${s.status}. Limit ${s.maxTrades} trades per account. ${per.length ? `Used: ${per.join('; ')}.` : 'No active accounts.'}`)
+    } else {
+      const left = s.status === 'open' ? Math.max(0, s.maxTrades - s.tradesLogged) : 0
+      add(`- ${acct}${label ? ` (${label} session)` : ''}: ${s.status}. Trades used ${s.tradesLogged} of ${s.maxTrades}; ${left} left.${s.tradesLogged > s.maxTrades ? ' OVER THE LIMIT.' : ''}`)
+    }
     add(`  Slept ${s.sleepHours}h (floor ${s.minSleepHoursApplied}h).${s.bias ? ` Bias ${s.bias}.` : ''}`)
     add(`  Wants to see: ${clip(s.wantToSee)}`)
     for (const sc of s.scenarios ?? []) add(`  If ${clip(sc.if, 100)} → then ${clip(sc.then, 100)}`)

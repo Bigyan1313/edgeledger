@@ -3,10 +3,11 @@ import prisma from '../prisma/client.js'
 import {
   localDate, nextDate, resolveTimezone, effectiveMinSleep,
   readinessVerdict, validateReadiness, coerceReadiness,
-  validatePlan, coercePlan, validateClose, serializeSession,
+  validatePlan, coercePlan, validateClose, serializeSession, serializeGate,
 } from '../domain/session.js'
 import { validateCharts, MAX_CHARTS } from '../domain/charts.js'
 import { accountAllowed, parseAccountId, parseId } from './ownership.js'
+import { accountKeyOf, governingPlan, tradesUnder } from './sessionGate.js'
 
 const router = Router()
 
@@ -19,7 +20,7 @@ function rejectInvalid(res, errors) {
   })
 }
 
-const withAccount = { account: { select: { id: true, name: true } } }
+const withAccount = { account: { select: { id: true, name: true } }, accountTrades: true }
 
 // The day a request is about, in the trader's zone. The profile's pinned zone
 // wins over the browser's, for the same reason it does on trades: a trader who
@@ -31,63 +32,87 @@ async function dayContext(userId, browserTimezone) {
   return { profile, timezone, today }
 }
 
-// Readiness belongs to the person, not the account. If any account was ruled
-// a no-trade day, that answer stands for the others.
-async function blockedElsewhere(userId, sessionDate) {
-  const blocked = await prisma.tradingSession.findFirst({
-    where: { userId, sessionDate, status: 'blocked' },
-    include: withAccount,
-  })
-  if (!blocked) return null
-  return blocked.account?.name ?? 'another account'
+const accountsOf = (userId) => prisma.account.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } })
+
+// Each account's count under an all-accounts plan. Today's plan lists every
+// active account, used or not; a past day lists only the accounts that
+// traded. Trades logged with no account appear when there are any.
+function usageOf(session, accounts, { includeIdle }) {
+  if (!session?.allAccounts) return null
+  const rows = accounts
+    .map(a => ({ accountId: a.id, name: a.name, status: a.status, tradesLogged: tradesUnder(session, a.id) }))
+    .filter(r => r.tradesLogged > 0 || (includeIdle && r.status === 'active'))
+  const none = tradesUnder(session, 0)
+  if (none > 0) rows.push({ accountId: null, name: 'No account', status: 'active', tradesLogged: none })
+  return rows
 }
 
-// GET /api/sessions/today?accountId=&timezone= — today's plan for one account,
-// plus what the entry screen needs to decide what to show.
+const present = (session, accounts, { includeIdle = true, summary = false } = {}) =>
+  serializeSession(session, { summary, usage: usageOf(session, accounts, { includeIdle }) })
+
+// Readiness belongs to the person, not the account. A no-trade day recorded
+// on any plan that day — including a per-account plan from before plans
+// covered every account — stands for the whole day.
+function blockedName(plans) {
+  const blocked = plans.find(p => p.status === 'blocked')
+  if (!blocked) return null
+  return blocked.allAccounts ? 'all accounts' : (blocked.account?.name ?? 'another account')
+}
+
+// GET /api/sessions/today?timezone=[&accountId=] — today's plan with each
+// account's trades, and, when accountId is given (empty for "no account"),
+// the plan as it applies to that account for the entry screen.
 router.get('/today', handle(async (req, res) => {
+  const forAccount = Object.prototype.hasOwnProperty.call(req.query, 'accountId')
   const accountId = parseAccountId(req.query.accountId)
   if (Number.isNaN(accountId)) return res.status(400).json({ error: 'Invalid account' })
   if (!(await accountAllowed(accountId, req.userId))) return res.status(400).json({ error: 'Invalid account' })
 
   const { profile, timezone, today } = await dayContext(req.userId, req.query.timezone)
-  const [session, anyEarlier, elsewhere] = await Promise.all([
-    prisma.tradingSession.findFirst({ where: { userId: req.userId, accountId, sessionDate: today }, include: withAccount }),
+  const [plans, anyEarlier, accounts] = await Promise.all([
+    prisma.tradingSession.findMany({ where: { userId: req.userId, sessionDate: today }, include: withAccount, orderBy: { openedAt: 'asc' } }),
     prisma.tradingSession.findFirst({ where: { userId: req.userId, sessionDate: { lte: today } }, select: { id: true } }),
-    blockedElsewhere(req.userId, today),
+    accountsOf(req.userId),
   ])
+  const shared = plans.find(p => p.allAccounts) ?? null
+  const key = accountKeyOf(accountId)
+  const governing = governingPlan(plans, key)
 
   res.json({
     today,
     timezone,
-    session: serializeSession(session),
+    session: present(shared, accounts),
+    // Plans written per account before one plan covered them all. Only ever
+    // non-empty on the day that change arrived.
+    earlierPlans: plans.filter(p => !p.allAccounts).map(p => present(p, accounts)),
+    ...(forAccount ? { gate: serializeGate(governing, tradesUnder(governing, key)) } : {}),
     // Whether today's trades are checked at all. False until the first plan
     // is ever written — see evaluateTrade.
     gateActive: Boolean(anyEarlier),
     minSleepHours: effectiveMinSleep(profile),
-    blockedElsewhere: elsewhere,
+    blockedElsewhere: shared ? null : blockedName(plans),
   })
 }))
 
 // GET /api/sessions — recent days, newest first.
 router.get('/', handle(async (req, res) => {
-  const sessions = await prisma.tradingSession.findMany({
-    where: { userId: req.userId },
-    include: withAccount,
-    orderBy: [{ sessionDate: 'desc' }, { openedAt: 'desc' }],
-    // ?all=true is the export: every row, not the recent screenful.
-    ...(req.query.all === 'true' ? {} : { take: 90 }),
-  })
-  res.json(sessions.map(s => serializeSession(s, { summary: true })))
+  const [sessions, accounts] = await Promise.all([
+    prisma.tradingSession.findMany({
+      where: { userId: req.userId },
+      include: withAccount,
+      orderBy: [{ sessionDate: 'desc' }, { openedAt: 'desc' }],
+      // ?all=true is the export: every row, not the recent screenful.
+      ...(req.query.all === 'true' ? {} : { take: 90 }),
+    }),
+    accountsOf(req.userId),
+  ])
+  res.json(sessions.map(s => present(s, accounts, { includeIdle: false, summary: true })))
 }))
 
-// POST /api/sessions — write the day's plan. Readiness first: if it fails, the
-// day is recorded as blocked and no plan is asked for. If it passes, the full
-// plan is required. Either way the row is final.
+// POST /api/sessions — write the day's plan, for every account. Readiness
+// first: if it fails, the day is recorded as blocked and no plan is asked
+// for. If it passes, the full plan is required. Either way the row is final.
 router.post('/', handle(async (req, res) => {
-  const accountId = parseAccountId(req.body.accountId)
-  if (Number.isNaN(accountId)) return res.status(400).json({ error: 'Invalid account' })
-  if (!(await accountAllowed(accountId, req.userId))) return res.status(400).json({ error: 'Invalid account' })
-
   const { profile, timezone, today } = await dayContext(req.userId, req.body.timezone)
 
   // A plan can be written the night before. It cannot be written for a day
@@ -104,18 +129,11 @@ router.post('/', handle(async (req, res) => {
   const readinessErrors = validateReadiness(readiness)
   if (readinessErrors.length) return rejectInvalid(res, readinessErrors)
 
-  // One plan per account per day, and NULL accounts are distinct to the
-  // unique index — so check here as well as relying on it.
-  const existing = await prisma.tradingSession.findFirst({
-    where: { userId: req.userId, accountId, sessionDate },
-    select: { id: true },
-  })
-  if (existing) return alreadyWritten(res, sessionDate)
+  const sameDay = await prisma.tradingSession.findMany({ where: { userId: req.userId, sessionDate }, include: withAccount })
+  if (sameDay.some(p => p.allAccounts)) return alreadyWritten(res, sessionDate)
 
   const minSleepHoursApplied = effectiveMinSleep(profile)
-  const verdict = readinessVerdict(readiness, minSleepHoursApplied, {
-    blockedElsewhere: await blockedElsewhere(req.userId, sessionDate),
-  })
+  const verdict = readinessVerdict(readiness, minSleepHoursApplied, { blockedElsewhere: blockedName(sameDay) })
 
   let plan = { marketSession: null, bias: null, wantToSee: null, noTradeIf: null, scenarios: null, maxTrades: null }
   if (verdict.status === 'open') {
@@ -128,7 +146,8 @@ router.post('/', handle(async (req, res) => {
     const session = await prisma.tradingSession.create({
       data: {
         userId: req.userId,
-        accountId,
+        accountId: null,
+        allAccounts: true,
         sessionDate,
         timezone,
         ...readiness,
@@ -139,8 +158,9 @@ router.post('/', handle(async (req, res) => {
       },
       include: withAccount,
     })
-    res.status(201).json(serializeSession(session))
+    res.status(201).json(present(session, await accountsOf(req.userId)))
   } catch (err) {
+    // The partial unique index: another save of the same day won the race.
     if (err?.code === 'P2002') return alreadyWritten(res, sessionDate)
     throw err
   }
@@ -148,7 +168,7 @@ router.post('/', handle(async (req, res) => {
 
 function alreadyWritten(res, sessionDate) {
   return res.status(409).json({
-    error: `The plan for ${sessionDate} on this account is already written, and a plan is locked once written.`,
+    error: `The plan for ${sessionDate} is already written, and a plan is locked once written.`,
   })
 }
 
@@ -174,7 +194,7 @@ router.post('/:id/screenshots', handle(async (req, res) => {
     data: { screenshots: { push: added } },
     include: withAccount,
   })
-  res.json(serializeSession(updated))
+  res.json(present(updated, await accountsOf(req.userId)))
 }))
 
 // POST /api/sessions/:id/close — the post-session review. Only an open day can
@@ -197,7 +217,7 @@ router.post('/:id/close', handle(async (req, res) => {
     data: { status: 'closed', closedAt: new Date(), followedPlan: req.body.followedPlan, review },
     include: withAccount,
   })
-  res.json(serializeSession(closed))
+  res.json(present(closed, await accountsOf(req.userId)))
 }))
 
 export default router

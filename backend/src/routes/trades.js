@@ -6,7 +6,7 @@ import { validateStageA, validateStageB, validateAmendment } from '../domain/val
 import { computeDataQualityFlags } from '../domain/dataQuality.js'
 import { serializeTrade, serializeTrades } from '../domain/serialize.js'
 import { accountAllowed } from './ownership.js'
-import { sessionGateFor, sessionRulesResponse, TradeCapRace } from './sessionGate.js'
+import { sessionGateFor, sessionRulesResponse, countTrade, TradeCapRace } from './sessionGate.js'
 
 const router = Router()
 
@@ -132,22 +132,9 @@ router.post('/', handle(async (req, res) => {
 
   try {
     const trade = await prisma.$transaction(async (tx) => {
+      // maxTrades is immutable, so the value read above is safe to count against.
       if (gate.session) {
-        if (gate.violations.length === 0) {
-          // Conditional, so two simultaneous saves cannot both take the last
-          // slot. maxTrades is immutable, so the value read above is safe to
-          // compare against.
-          const { count } = await tx.tradingSession.updateMany({
-            where: { id: gate.session.id, status: 'open', tradesLogged: { lt: gate.session.maxTrades } },
-            data: { tradesLogged: { increment: 1 } },
-          })
-          if (count === 0) throw new TradeCapRace()
-        } else {
-          await tx.tradingSession.update({
-            where: { id: gate.session.id },
-            data: { tradesLogged: { increment: 1 } },
-          })
-        }
+        await countTrade(tx, { session: gate.session, accountKey: gate.accountKey, withinRules: gate.violations.length === 0 })
       }
       return tx.trade.create({
         data: { ...draft, dataQualityFlags: computeDataQualityFlags(draft) },
@@ -156,7 +143,7 @@ router.post('/', handle(async (req, res) => {
     res.status(201).json(serializeTrade(trade))
   } catch (err) {
     if (err instanceof TradeCapRace) {
-      return sessionRulesResponse(res, { session: gate.session, violations: ['over_trade_cap'] })
+      return sessionRulesResponse(res, { session: gate.session, accountTrades: gate.accountTrades, violations: [err.violation] })
     }
     if (isDuplicatePosition(err)) return duplicatePositionResponse(res, input.brokerPositionId)
     throw err
@@ -245,9 +232,9 @@ router.put('/:id', handle(async (req, res) => {
     }
     const nextAccountId = req.body.accountId == null ? null : Number(req.body.accountId)
 
-    // A trade logged under a session was counted against that account's plan
-    // for the day. Moving it would leave the slot spent on one account and the
-    // trade appearing on another whose plan never counted it — which is also
+    // A trade logged under a session was counted against that account under
+    // the day's plan. Moving it would leave the slot spent on one account and
+    // the trade appearing on another that never counted it — which is also
     // exactly how a capped account could be quietly topped up.
     if (existing.sessionId != null && nextAccountId !== existing.accountId) {
       return res.status(409).json({

@@ -15,6 +15,10 @@
 import { localDate } from './session.js'
 import { computeRiskDollars } from './derived.js'
 
+// An account that is blown or no longer used is hidden from the day's plan
+// and the pickers. Its trades stay, so the stats can still include it.
+export const ACCOUNT_STATUSES = ['active', 'blown', 'inactive']
+
 export const DRAWDOWN_TYPES = ['static', 'eod_trailing', 'intraday_trailing']
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v)

@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import prisma from '../prisma/client.js'
-import { coerceAccountRules, validateAccountRules, computeStanding, RULE_FIELDS } from '../domain/standing.js'
+import { coerceAccountRules, validateAccountRules, computeStanding, RULE_FIELDS, ACCOUNT_STATUSES } from '../domain/standing.js'
 import { marketSettings } from '../domain/review.js'
 import { computeRiskDollars } from '../domain/derived.js'
 
@@ -56,7 +56,8 @@ router.delete('/:id', handle(async (req, res) => {
   res.status(204).send()
 }))
 
-// PUT /api/accounts/:id — the name, and the firm's rules for losing it.
+// PUT /api/accounts/:id — the name, mode and firm, the firm's rules for losing
+// it, and its status: a blown or unused account is hidden, not deleted.
 router.put('/:id', handle(async (req, res) => {
   const existing = await prisma.account.findFirst({ where: { id: Number(req.params.id), userId: req.userId } })
   if (!existing) return res.status(404).json({ error: 'Account not found' })
@@ -73,6 +74,18 @@ router.put('/:id', handle(async (req, res) => {
       return res.status(400).json({ error: 'Mode must be "Live" or "Demo"', fieldErrors: [{ field: 'mode', message: 'Live or Demo.' }] })
     }
     changes.mode = req.body.mode
+  }
+  if (has('status')) {
+    if (!ACCOUNT_STATUSES.includes(req.body.status)) {
+      return res.status(400).json({
+        error: `Status must be one of: ${ACCOUNT_STATUSES.join(', ')}.`,
+        fieldErrors: [{ field: 'status', message: 'Active, blown, or not in use.' }],
+      })
+    }
+    if (req.body.status !== existing.status) {
+      changes.status = req.body.status
+      changes.statusChangedAt = new Date()
+    }
   }
   // Same rule as creation: a prop firm is only recorded on a Demo account.
   const mode = changes.mode ?? existing.mode

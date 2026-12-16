@@ -8,7 +8,7 @@ import {
   MAX_TRADES_CEILING, DEFAULT_MIN_SLEEP_HOURS, BEFORE_PLAN_TOLERANCE_MS,
   localDate, nextDate, resolveTimezone, effectiveMinSleep,
   readinessVerdict, validateReadiness, validatePlan, validateClose,
-  evaluateTrade, serializeSession, describeViolations,
+  evaluateTrade, serializeSession, serializeGate, describeViolations,
 } from '../src/domain/session.js'
 
 const PLAN = {
@@ -200,6 +200,13 @@ describe('the gate', () => {
     assert.deepEqual(evaluateTrade({ gateActive: true, session: open({ tradesLogged: 2 }), ...after }), ['over_trade_cap'])
   })
 
+  test("the cap is each account's own: one at its limit does not use up another's", () => {
+    const plan = open({ tradesLogged: 3 })
+    assert.deepEqual(evaluateTrade({ gateActive: true, session: plan, accountTrades: 2, ...after }), ['over_trade_cap'])
+    assert.deepEqual(evaluateTrade({ gateActive: true, session: plan, accountTrades: 1, ...after }), [])
+    assert.deepEqual(evaluateTrade({ gateActive: true, session: plan, accountTrades: 0, ...after }), [])
+  })
+
   test('a plan that chose 1 trade stops at 1', () => {
     assert.deepEqual(
       evaluateTrade({ gateActive: true, session: open({ maxTrades: 1, tradesLogged: 1 }), ...after }),
@@ -241,5 +248,43 @@ describe('what the client is told', () => {
     assert.equal(serializeSession({ status: 'blocked', maxTrades: null, tradesLogged: 0 }).canTrade, false)
     assert.equal(serializeSession({ status: 'closed', maxTrades: 2, tradesLogged: 1 }).tradesRemaining, 0)
     assert.equal(serializeSession(null), null)
+  })
+})
+
+describe('one plan for every account', () => {
+  const plan = (over = {}) => ({ status: 'open', allAccounts: true, accountId: null, maxTrades: 2, tradesLogged: 3, screenshots: ['x'], accountTrades: [], ...over })
+  const usage = [
+    { accountId: 1, name: 'Lucid 50K', status: 'active', tradesLogged: 2 },
+    { accountId: 2, name: 'Tradeify 50K', status: 'active', tradesLogged: 1 },
+  ]
+
+  test('each account gets its own slots left; the plan has no single figure', () => {
+    const s = serializeSession(plan(), { usage })
+    assert.deepEqual(s.accounts.map(a => [a.name, a.tradesRemaining, a.canTrade]), [['Lucid 50K', 0, false], ['Tradeify 50K', 1, true]])
+    assert.equal(s.tradesRemaining, null)
+    assert.equal(s.accountTrades, undefined, 'the raw counter rows are not sent')
+  })
+
+  test('a closed or blocked day leaves no account any slots', () => {
+    for (const status of ['closed', 'blocked']) {
+      const s = serializeSession(plan({ status }), { usage })
+      assert.ok(s.accounts.every(a => a.tradesRemaining === 0 && !a.canTrade))
+      assert.equal(s.canTrade, false)
+    }
+  })
+
+  test('the entry screen sees the plan as it applies to its account', () => {
+    const g = serializeGate(plan(), 1)
+    assert.equal(g.tradesLogged, 1)
+    assert.equal(g.tradesRemaining, 1)
+    assert.equal(g.canTrade, true)
+    assert.equal(serializeGate(plan(), 2).canTrade, false)
+    assert.equal(serializeGate(null, 0), null)
+  })
+
+  test('a list row drops the images but keeps the count', () => {
+    const s = serializeSession(plan(), { usage, summary: true })
+    assert.equal(s.screenshots, undefined)
+    assert.equal(s.screenshotCount, 1)
   })
 })

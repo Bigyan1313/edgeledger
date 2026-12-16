@@ -158,7 +158,7 @@ describe('once the window is open', () => {
     const plan = await as('me')('/sessions', {
       method: 'POST',
       body: {
-        accountId: users.me.account.id, timezone: ZONE, sleepHours: 8, fitToTrade: true, marketSession: 'new_york',
+        timezone: ZONE, sleepHours: 8, fitToTrade: true, marketSession: 'new_york',
         wantToSee: 'NY sweeps the Asia low, then a 5m BOS back above it',
         noTradeIf: 'Still inside the Asia range at 10:30',
         scenarios: [{ if: 'Asia low swept and reclaimed', then: 'Long the retest' }],
@@ -170,7 +170,7 @@ describe('once the window is open', () => {
     const today = await api('/reviews/today')
     assert.equal(today.body.planExists, true)
     assert.match(today.body.plans[0].wantToSee, /sweeps the Asia low/)
-    assert.equal(today.body.plans[0].account.name, 'Lucid 50K')
+    assert.equal(today.body.plans[0].allAccounts, true, 'the day plan covers every account')
 
     const missing = await api('/reviews', { method: 'POST', body: { ...REVIEW, symbol: 'MESZ6' } })
     assert.equal(missing.status, 400)

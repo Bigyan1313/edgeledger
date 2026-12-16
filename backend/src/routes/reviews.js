@@ -39,7 +39,7 @@ function plansFor(userId, reviewDate) {
 }
 
 const planSummary = (p) => ({
-  id: p.id, account: p.account, marketSession: p.marketSession, bias: p.bias, wantToSee: p.wantToSee,
+  id: p.id, account: p.account, allAccounts: p.allAccounts, marketSession: p.marketSession, bias: p.bias, wantToSee: p.wantToSee,
   scenarios: p.scenarios, noTradeIf: p.noTradeIf, tradesLogged: p.tradesLogged, maxTrades: p.maxTrades,
 })
 

@@ -38,6 +38,19 @@ rawDescribe('the brief', () => {
     assert.match(text, /If Asia low swept → then Long the retest/)
   })
 
+  test('a plan for every account gives each account its own count', () => {
+    const text = formatCoachContext({
+      ...base,
+      sessions: [{
+        status: 'open', allAccounts: true, account: null, marketSession: 'new_york', maxTrades: 2, tradesLogged: 3,
+        sleepHours: 7.5, minSleepHoursApplied: 6, wantToSee: 'Sweep then BOS', noTradeIf: 'Chop at 10:30', scenarios: [], blockedReasons: [],
+        usage: [{ name: 'Lucid 50K', tradesLogged: 3 }, { name: 'Tradeify 50K', tradesLogged: 0 }],
+      }],
+    })
+    assert.match(text, /All accounts \(New York session\): open\. Limit 2 trades per account\./)
+    assert.match(text, /Lucid 50K 3 of 2 \(0 left\) OVER THE LIMIT; Tradeify 50K 0 of 2 \(2 left\)/)
+  })
+
   test('a no-trade day and an over-limit day are stated in capitals, not left to inference', () => {
     const text = formatCoachContext({
       ...base,

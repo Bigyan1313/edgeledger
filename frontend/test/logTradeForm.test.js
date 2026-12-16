@@ -63,3 +63,26 @@ test('a saved trade reads back into the form on the trader’s clock', () => {
   assert.deepEqual([f.date, f.entryTime, f.followedPlan, f.grade], ['2026-12-15', '19:43:31', 'false', 'B'])
   assert.equal(f.closedOtherDay, true)
 })
+
+// --- Advanced ---------------------------------------------------------------------
+
+test('partials: the exit price is theirs to work out, the last partial time is the exit, and the figures follow', () => {
+  const form = base({ fees: '18.80', partialExits: [{ price: '25908.25', qty: '5', time: '19:54:17' }, { price: '25926.50', qty: '5', time: '19:55:49' }] })
+  const p = toPayload(form, { timeZone: TZ })
+  assert.equal(p.exitPrice, null)
+  assert.deepEqual(p.partialExits.map(l => [l.price, l.qty, l.time]), [[25908.25, 5, '2026-12-16T01:54:17.000Z'], [25926.5, 5, '2026-12-16T01:55:49.000Z']])
+  assert.equal(p.exitTimeUtc, '2026-12-16T01:55:49.000Z')
+  const f = liveFigures(form)
+  assert.deepEqual([f.grossPnl, f.netPnl, f.points], [1142, 1123.2, 57.1])
+})
+
+test('add-ons move the average entry in the live figures; empty rows are ignored', () => {
+  const f = liveFigures(base({ pair: 'MNQ', entryPrice: '21000', lotSize: '1', stopLoss: '20990', exitPrice: '21025', addOns: [{ price: '21010', qty: '1', time: '' }, { price: '', qty: '', time: '' }] }))
+  assert.equal(f.qty, 2)
+  assert.equal(f.grossPnl, 80)
+})
+
+test('chips, setup, revenge and excursion travel in the payload', () => {
+  const p = toPayload(base({ exitPrice: '25917.375', technicalSetup: 'Break & retest', confluences: ['FVG'], emotionsNegative: ['FOMO'], revengeTrade: 'false', mae: '120', mfe: '650', exitReason: 'Target hit' }), { timeZone: TZ })
+  assert.deepEqual([p.technicalSetup, p.confluences, p.emotionsNegative, p.revengeTrade, p.mae, p.mfe, p.exitReason], ['Break & retest', ['FVG'], ['FOMO'], false, 120, 650, 'Target hit'])
+})

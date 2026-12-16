@@ -101,8 +101,9 @@ export function TradeInfoCard({ form, set, errors, accounts, where, onGoAccounts
 
 // --- the numbers ----------------------------------------------------------------------
 
-export function ExecutionCard({ form, set, errors, figures, showExit = true, lockEntry = false }) {
+export function ExecutionCard({ form, set, errors, figures, showExit = true, lockEntry = false, exact = false }) {
   const wrongStop = figures.stopSide === 'wrong_side'
+  const partials = form.partialExits.some(l => l.price !== '' || l.qty !== '')
   return (
     <Card title="Execution">
       <div className="grid grid-cols-2 gap-3">
@@ -111,9 +112,9 @@ export function ExecutionCard({ form, set, errors, figures, showExit = true, loc
             onChange={e => set('entryPrice', e.target.value)} placeholder="0.00" aria-label="Entry price" className={inputCls(errors.entryPrice)} />
         </Field>
         {showExit ? (
-          <Field label="Exit price" hint="blank = still open" error={errors.exitPrice}>
-            <input type="number" inputMode="decimal" step="any" min="0" value={form.exitPrice}
-              onChange={e => set('exitPrice', e.target.value)} placeholder="0.00" aria-label="Exit price" className={inputCls(errors.exitPrice)} />
+          <Field label="Exit price" hint={partials ? 'average of the partials' : 'blank = still open'} error={errors.exitPrice}>
+            <input type="number" inputMode="decimal" step="any" min="0" value={partials ? '' : form.exitPrice} disabled={partials}
+              onChange={e => set('exitPrice', e.target.value)} placeholder={partials ? String(figures.avgExit ?? '') : '0.00'} aria-label="Exit price" className={inputCls(errors.exitPrice)} />
           </Field>
         ) : <div />}
         <Field label="Stop loss" error={errors.stopLoss}>
@@ -158,13 +159,20 @@ export function ExecutionCard({ form, set, errors, figures, showExit = true, loc
         )}
       </div>
 
+      {showExit && exact && !form.closedOtherDay && (
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Exit time" hint={partials ? "blank = the last partial's time" : 'your time, to the second'} error={errors.exitTimeUtc}>
+            <input type="time" step="1" value={form.exitTime} onChange={e => set('exitTime', e.target.value)} aria-label="Exit time" className={`${inputCls(errors.exitTimeUtc)} [color-scheme:dark]`} />
+          </Field>
+        </div>
+      )}
       {showExit && form.closedOtherDay && (
         <div className="grid grid-cols-2 gap-3">
           <Field label="Exit date" error={errors.exitTimeUtc}>
             <input type="date" value={form.exitDate} min={form.date} onChange={e => set('exitDate', e.target.value)} aria-label="Exit date" className={`${inputCls(errors.exitTimeUtc)} [color-scheme:dark]`} />
           </Field>
           <Field label="Exit time" hint="your time">
-            <input type="time" value={form.exitTime} onChange={e => set('exitTime', e.target.value)} aria-label="Exit time" className={`${inputCls()} [color-scheme:dark]`} />
+            <input type="time" step={exact ? 1 : 60} value={form.exitTime} onChange={e => set('exitTime', e.target.value)} aria-label="Exit time" className={`${inputCls()} [color-scheme:dark]`} />
           </Field>
         </div>
       )}
@@ -243,12 +251,13 @@ export function LockedCard({ trade, accountName }) {
 }
 
 export function ResultCard({ form, set, errors, figures }) {
+  const partials = form.partialExits.some(l => l.price !== '' || l.qty !== '')
   return (
     <Card title="Result">
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Exit price" required error={errors.exitPrice}>
-          <input type="number" inputMode="decimal" step="any" min="0" value={form.exitPrice} onChange={e => set('exitPrice', e.target.value)}
-            placeholder="0.00" aria-label="Exit price" className={inputCls(errors.exitPrice)} />
+        <Field label="Exit price" hint={partials ? 'average of the partials' : undefined} required={!partials} error={errors.exitPrice}>
+          <input type="number" inputMode="decimal" step="any" min="0" value={partials ? '' : form.exitPrice} disabled={partials} onChange={e => set('exitPrice', e.target.value)}
+            placeholder={partials ? String(figures.avgExit ?? '') : '0.00'} aria-label="Exit price" className={inputCls(errors.exitPrice)} />
         </Field>
         <Field label="Fees" hint="$, all in" error={errors.fees}>
           <input type="number" inputMode="decimal" step="any" min="0" value={form.fees} onChange={e => set('fees', e.target.value)}

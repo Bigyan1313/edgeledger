@@ -380,6 +380,44 @@ describe('logging a trade', () => {
   })
 })
 
+describe('the Advanced fields', () => {
+  test('partials with times, add-ons, MAE/MFE, exit reason, chips, revenge and emotions are kept', async () => {
+    const { status, body } = await api('/trades', {
+      method: 'POST',
+      body: stageA({
+        pair: 'MNQ', entryPrice: 21000, stopLoss: 20990, takeProfit: null, lotSize: 1, entryTimeUtc: '2026-12-15T14:31:00.000Z',
+        addOns: [{ price: 21010, qty: 1, time: '2026-12-15T14:35:00.000Z' }],
+        partialExits: [{ price: 21020, qty: 1, time: '2026-12-15T14:50:00.000Z' }, { price: 21030, qty: 1, time: '2026-12-15T15:05:00.000Z' }],
+        exitTimeUtc: '2026-12-15T15:05:00.000Z', mae: 40, mfe: 120, exitReason: 'Target hit',
+        technicalSetup: 'Silver bullet', liquidityTargets: ['Equal highs'], confluences: ['FVG', 'Order block'], confirmations: ['Retest'],
+        bonusConfluences: ['SMT'], revengeTrade: false, emotionsPositive: ['Patient'], emotionsNegative: ['FOMO'],
+      }),
+    })
+    assert.equal(status, 201)
+    assert.equal(body.grossPnl, 80)          // avg entry 21005; (21020−21005 + 21030−21005) × $2
+    assert.equal(body.exitPrice, 21025)
+    assert.equal(body.riskDollars, 60)       // (21005 − 20990) × 2 × $2
+    assert.equal(body.rMultiple, 1.33)
+    assert.equal(body.marketSession, 'ny_am')
+    assert.deepEqual([body.mae, body.mfe, body.exitReason, body.technicalSetup], [40, 120, 'Target hit', 'Silver bullet'])
+    assert.deepEqual(body.confluences, ['FVG', 'Order block'])
+    assert.equal(body.revengeTrade, false)
+    assert.equal(body.addOns.length, 1)
+    // How it felt stays open to revision; what it was built on does not.
+    const felt = await api(`/trades/${body.id}`, { method: 'PUT', body: { emotionsNegative: ['FOMO', 'Impatient'] } })
+    assert.equal(felt.status, 200)
+    assert.deepEqual(felt.body.emotionsNegative, ['FOMO', 'Impatient'])
+    assert.equal((await api(`/trades/${body.id}`, { method: 'PUT', body: { confluences: ['Breaker'] } })).status, 409)
+  })
+
+  test("the trader's own chip lists are saved to their profile, cleaned", async () => {
+    const { status, body } = await api('/profile', { method: 'PUT', body: { chipOptions: { confluences: ['FVG', ' fvg ', 'Breaker'], exitReasons: ['Target hit'] } } })
+    assert.equal(status, 200)
+    assert.deepEqual(body.chipOptions, { confluences: ['FVG', 'Breaker'], exitReasons: ['Target hit'] })
+    assert.equal((await api('/profile', { method: 'PUT', body: { chipOptions: { colours: ['red'] } } })).status, 400)
+  })
+})
+
 describe('Task 8 — legacy rows', () => {
   test('v1 rows do not appear in the default list, and do with the explicit toggle', async () => {
     const legacy = await prisma.trade.create({

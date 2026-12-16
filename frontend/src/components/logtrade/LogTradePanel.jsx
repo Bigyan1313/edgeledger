@@ -9,7 +9,8 @@ import ScreenshotImport from '../ScreenshotImport.jsx'
 import Pictures from './Pictures.jsx'
 import { GateStrip, StandingStrip, RefusalPanel } from './strips.jsx'
 import { TradeInfoCard, ExecutionCard, GradeCard, NotesCard, LockedCard, ResultCard } from './BasicFields.jsx'
-import { emptyForm, tradeToForm, toPayload, liveFigures, landing, toInstant, hasExit, filledCount, nowParts } from './form.js'
+import { emptyForm, tradeToForm, toPayload, resultPayload, liveFigures, landing, toInstant, hasExit, hasPartials, filledCount, nowParts } from './form.js'
+import { FillsCard, ExcursionCard, SetupCard, EmotionsCard } from './AdvancedFields.jsx'
 import { listDrafts, saveDraft, deleteDraft, newDraftId } from '../../utils/drafts.js'
 import { DEFAULT_SESSION_WINDOWS, effectiveWindows, SESSIONS } from '../../utils/tradingDay.js'
 import { isoToZonedInput } from '../../utils/datetime.js'
@@ -17,13 +18,14 @@ import { inputCls } from './styles.js'
 
 const TABS = [
   { id: 'basic', label: 'Basic' },
-  { id: 'advanced', label: 'Advanced', soon: true },
+  { id: 'advanced', label: 'Advanced' },
   { id: 'noTrade', label: 'No Trade Day', soon: true },
 ]
 
 // The fields that lock when an open trade is saved, as the amend path takes them.
 const AMENDABLE = ['pair', 'direction', 'entryTimeUtc', 'assetClass', 'tradeType', 'marketSession', 'followedChecklist',
-  'entryPrice', 'stopLoss', 'takeProfit', 'lotSize', 'plannedR', 'notes', 'brokerPositionId']
+  'entryPrice', 'stopLoss', 'takeProfit', 'lotSize', 'plannedR', 'notes', 'brokerPositionId',
+  'technicalSetup', 'liquidityTargets', 'confluences', 'confirmations', 'bonusConfluences', 'revengeTrade']
 
 // Log Trade: a large panel over the page.
 //
@@ -131,7 +133,7 @@ export default function LogTradePanel({
       if (!where.at) e.entryTimeUtc = 'Enter a valid date and time.'
     }
     if (mode === 'new' && form.accountId == null) e.accountId = 'Choose the account this trade was on.'
-    if ((mode === 'close' || mode === 'review') && form.exitPrice === '') e.exitPrice = 'Exit price is required.'
+    if ((mode === 'close' || mode === 'review') && form.exitPrice === '' && !hasPartials(form)) e.exitPrice = 'Exit price is required.'
     if (mode === 'close' && !toInstant(form.exitDate, form.exitTime, timeZone)) e.exitTimeUtc = 'Enter the exit date and time.'
     if (mode === 'amend' && !reason.trim()) e.reason = 'Say why — that is the part of the record worth keeping.'
     return e
@@ -144,12 +146,11 @@ export default function LogTradePanel({
     setSaving(true)
     const account = allAccounts.find(a => a.id === form.accountId)
     const payload = toPayload(form, { timeZone, sessionWindows, account })
-    const num = (v) => (v === '' ? null : Number(v))
     const result = {
-      exitPrice: num(form.exitPrice),
+      ...resultPayload({ ...form, closedOtherDay: true }, timeZone),
       exitTimeUtc: toInstant(form.exitDate, form.exitTime, timeZone),
-      fees: num(form.fees),
-      pnl: num(form.pnl),
+      emotionsPositive: form.emotionsPositive,
+      emotionsNegative: form.emotionsNegative,
       grade: form.grade || null,
       name: form.name.trim() || null,
       exitNotes: form.exitNotes.trim() || null,
@@ -166,8 +167,10 @@ export default function LogTradePanel({
         saved = await tradesApi.update(trade.id, result)
       } else {
         saved = await tradesApi.amend(trade.id, Object.fromEntries(AMENDABLE.map(k => [k, payload[k]])), reason.trim())
-        const extra = { name: payload.name, grade: payload.grade, screenshots: payload.screenshots }
-        if (extra.name !== (trade.name ?? null) || extra.grade !== (trade.grade ?? null) || JSON.stringify(extra.screenshots) !== JSON.stringify(trade.screenshots ?? [])) {
+        const extra = { name: payload.name, grade: payload.grade, screenshots: payload.screenshots, emotionsPositive: payload.emotionsPositive, emotionsNegative: payload.emotionsNegative }
+        const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+        if (!same(extra.name, trade.name) || !same(extra.grade, trade.grade) || !same(extra.screenshots, trade.screenshots ?? [])
+          || !same(extra.emotionsPositive, trade.emotionsPositive ?? []) || !same(extra.emotionsNegative, trade.emotionsNegative ?? [])) {
           saved = await tradesApi.update(trade.id, extra)
         }
       }
@@ -207,6 +210,9 @@ export default function LogTradePanel({
     close: 'Close trade', review: 'Save result', amend: 'Save amendment',
   }[mode]
   const errorCount = Object.keys(errors).length
+  // Amending shows every locked field; a new trade shows the Advanced ones on
+  // that tab. Whatever is typed stays when the tab changes.
+  const advanced = mode === 'amend' || tab === 'advanced'
 
   return createPortal(
     <div className="fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label={title}>
@@ -282,6 +288,9 @@ export default function LogTradePanel({
                   <>
                     <LockedCard trade={trade} accountName={accountName} />
                     <ResultCard form={form} set={set} errors={errors} figures={figures} />
+                    <FillsCard form={form} set={set} errors={errors} figures={figures} />
+                    <ExcursionCard form={form} set={set} errors={errors} profile={profile} onProfileSaved={onProfileSaved} />
+                    <EmotionsCard form={form} set={set} profile={profile} onProfileSaved={onProfileSaved} />
                     <GradeCard form={form} set={set} errors={errors} />
                     <NotesCard label="Notes after the trade" value={form.exitNotes} onChange={v => set('exitNotes', v)}
                       placeholder="How did it play out? What would you do the same — or differently?" />
@@ -294,8 +303,12 @@ export default function LogTradePanel({
                       </p>
                     )}
                     <TradeInfoCard form={form} set={set} errors={errors} accounts={mode === 'amend' ? allAccounts : accounts} where={where}
-                      onGoAccounts={onGoAccounts} allowCloseDate={mode === 'new'} />
-                    <ExecutionCard form={form} set={set} errors={errors} figures={figures} showExit={mode === 'new'} />
+                      onGoAccounts={onGoAccounts} allowCloseDate={mode === 'new'} exact={advanced} />
+                    <ExecutionCard form={form} set={set} errors={errors} figures={figures} showExit={mode === 'new'} exact={advanced} />
+                    {advanced && mode === 'new' && <FillsCard form={form} set={set} errors={errors} figures={figures} />}
+                    {advanced && mode === 'new' && <ExcursionCard form={form} set={set} errors={errors} profile={profile} onProfileSaved={onProfileSaved} />}
+                    {advanced && <SetupCard form={form} set={set} profile={profile} onProfileSaved={onProfileSaved} />}
+                    {advanced && <EmotionsCard form={form} set={set} profile={profile} onProfileSaved={onProfileSaved} />}
                     <GradeCard form={form} set={set} errors={errors} />
                     <NotesCard value={form.notes} onChange={v => set('notes', v)} />
                     {mode === 'amend' && (

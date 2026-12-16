@@ -1,5 +1,6 @@
 import prisma from '../prisma/client.js'
-import { localDate, resolveTimezone, evaluateTrade, describeViolations, serializeGate } from '../domain/session.js'
+import { evaluateTrade, describeViolations, serializeGate } from '../domain/session.js'
+import { tradingDay } from '../domain/tradingDay.js'
 
 // Trades with no account are counted under the plan as account 0.
 export const accountKeyOf = (accountId) => (accountId == null ? 0 : Number(accountId))
@@ -21,12 +22,9 @@ export const tradesUnder = (plan, accountKey) =>
 // would break. The rules themselves live in evaluateTrade; this only gathers
 // what they need from the database.
 //
-// The trade's day is read in the zone it was captured in, falling back to the
-// profile's — the same clock the trader was looking at when they took it.
-export async function sessionGateFor({ userId, accountId, entryTimeUtc, captureTimezone }) {
-  const profile = await prisma.profile.findUnique({ where: { userId }, select: { timezone: true } })
-  const timezone = resolveTimezone(captureTimezone, profile?.timezone)
-  const sessionDate = localDate(new Date(entryTimeUtc), timezone)
+// The trade's day is its trading day: from 5 pm Chicago, the next one.
+export async function sessionGateFor({ userId, accountId, entryTimeUtc }) {
+  const sessionDate = tradingDay(new Date(entryTimeUtc))
 
   const [plans, anyEarlier] = await Promise.all([
     prisma.tradingSession.findMany({ where: { userId, sessionDate }, include: { accountTrades: true } }),

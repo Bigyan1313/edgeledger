@@ -117,6 +117,12 @@ describe('importing a Tradovate export', () => {
     assert.equal(long.exitPrice, 21021.5)
     assert.equal(long.exitTimeUtc.toISOString(), '2026-10-13T13:39:47.000Z')
     assert.ok(long.lastEditedAt)
+    // Logged by hand with no position ID: matched by time, it takes the
+    // broker's entry fill as its ID — a blank filled, not an amendment.
+    assert.equal(long.brokerPositionId, '1001')
+    assert.equal(long.amendedAt, null)
+    assert.ok(!long.dataQualityFlags.includes('legacy_unlinked'))
+    assert.ok(body.linked.includes(longId))
     assert.equal((await prisma.trade.findUnique({ where: { id: shortId } })).entryStage, 'pending_exit')
   })
 
@@ -208,6 +214,7 @@ describe('adding trades from an export', () => {
     for (const t of rows) {
       assert.equal(t.importSource, 'tradovate_csv')
       assert.equal(t.entryStage, 'complete')
+      assert.equal(t.loggedAfterClose, true, 'an added trade was never a plan')
       assert.equal(t.accountId, lucid)
       assert.equal(t.stopLoss, null)
       assert.ok(t.dataQualityFlags.includes('missing_stop_loss'), 'no stop was recorded, and the row says so')

@@ -23,6 +23,7 @@ router.get('/', handle(async (req, res) => {
 // POST /api/accounts — create an account
 router.post('/', handle(async (req, res) => {
   const { name, mode, propFirm, startingBalance } = req.body
+  const brokerAccountNumber = typeof req.body.brokerAccountNumber === 'string' ? req.body.brokerAccountNumber.trim().slice(0, 64) || null : null
 
   if (!name || !name.trim()) {
     return res.status(400).json({ error: 'Account name is required' })
@@ -42,6 +43,7 @@ router.post('/', handle(async (req, res) => {
         startingBalance !== undefined && startingBalance !== null && startingBalance !== ''
           ? Number(startingBalance)
           : null,
+      brokerAccountNumber,
     },
   })
   res.status(201).json(account)
@@ -74,6 +76,12 @@ router.put('/:id', handle(async (req, res) => {
       return res.status(400).json({ error: 'Mode must be "Live" or "Demo"', fieldErrors: [{ field: 'mode', message: 'Live or Demo.' }] })
     }
     changes.mode = req.body.mode
+  }
+  // The account's number at the broker, filled into each trade logged on it.
+  if (has('brokerAccountNumber')) {
+    const v = String(req.body.brokerAccountNumber ?? '').trim()
+    if (v.length > 64) return res.status(400).json({ error: 'Keep the broker account number under 64 characters.', fieldErrors: [{ field: 'brokerAccountNumber', message: 'Under 64 characters.' }] })
+    changes.brokerAccountNumber = v || null
   }
   if (has('status')) {
     if (!ACCOUNT_STATUSES.includes(req.body.status)) {
@@ -113,14 +121,14 @@ router.get('/:id/standing', handle(async (req, res) => {
   const [trades, profile] = await Promise.all([
     prisma.trade.findMany({
       where: { userId: req.userId, accountId: account.id },
-      select: { entryStage: true, pnl: true, exitTimeUtc: true, entryTimeUtc: true, pair: true, entryPrice: true, stopLoss: true, lotSize: true },
+      select: { entryStage: true, pnl: true, exitTimeUtc: true, entryTimeUtc: true, pair: true, entryPrice: true, stopLoss: true, lotSize: true, direction: true, addOns: true, schemaVersion: true },
     }),
     prisma.profile.findUnique({ where: { userId: req.userId } }),
   ])
 
   const num = (v) => (v === undefined || v === '' ? null : Number(v))
   const plannedRisk = req.query.pair
-    ? computeRiskDollars({ pair: String(req.query.pair), entryPrice: num(req.query.entry), stopLoss: num(req.query.stop), lotSize: num(req.query.lots) })
+    ? computeRiskDollars({ pair: String(req.query.pair), entryPrice: num(req.query.entry), stopLoss: num(req.query.stop), lotSize: num(req.query.lots), direction: ['long', 'short'].includes(req.query.dir) ? req.query.dir : null })
     : null
 
   const standing = computeStanding({

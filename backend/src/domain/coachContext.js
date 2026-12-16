@@ -26,7 +26,7 @@ export function formatCoachContext({ now, timezone, today, profile, sessions, st
 
   add('', '## Today\'s session plans')
   if (!sessions.length) {
-    add('No plan written today. If session rules are on, a trade logged now is refused as "no session plan".')
+    add('No plan written today. A trade logged now is saved but tagged "no plan" — a warning, not a refusal.')
   }
   for (const s of sessions) {
     const acct = s.allAccounts ? 'All accounts' : (s.account?.name ?? 'no account')

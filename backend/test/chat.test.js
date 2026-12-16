@@ -118,13 +118,14 @@ const stub = {
 
 before(async () => {
   if (!TEST_DATABASE_URL) return
-  const [{ default: express }, { createChatRouter }, { default: client }, { signToken }, { requireAuth }, { localDate }] = await Promise.all([
+  const [{ default: express }, { createChatRouter }, { default: client }, { signToken }, { requireAuth }, { tradingDay }] = await Promise.all([
     import('express'), import('../src/routes/chat.js'), import('../src/prisma/client.js'),
-    import('../src/auth/jwt.js'), import('../src/auth/middleware.js'), import('../src/domain/session.js'),
+    import('../src/auth/jwt.js'), import('../src/auth/middleware.js'), import('../src/domain/tradingDay.js'),
   ])
   prisma = client
   await prisma.user.deleteMany({ where: { email: { in: Object.values(EMAILS) } } })
-  const today = localDate(new Date(), 'America/New_York')
+  // Plans are dated by the trading day, which rolls over at 5 pm Chicago.
+  const today = tradingDay(new Date())
   for (const [key, email] of Object.entries(EMAILS)) {
     const user = await prisma.user.create({ data: { email, passwordHash: 'x' } })
     const account = await prisma.account.create({ data: { userId: user.id, name: `${key}-account`, mode: 'Live', startingBalance: 50000, dailyLossLimit: 1000 } })

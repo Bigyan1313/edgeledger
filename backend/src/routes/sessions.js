@@ -1,13 +1,14 @@
 import { Router } from 'express'
 import prisma from '../prisma/client.js'
 import {
-  localDate, nextDate, resolveTimezone, effectiveMinSleep,
+  nextDate, resolveTimezone, effectiveMinSleep,
   readinessVerdict, validateReadiness, coerceReadiness,
   validatePlan, coercePlan, validateClose, serializeSession, serializeGate,
 } from '../domain/session.js'
 import { validateCharts, MAX_CHARTS } from '../domain/charts.js'
 import { accountAllowed, parseAccountId, parseId } from './ownership.js'
 import { accountKeyOf, governingPlan, tradesUnder } from './sessionGate.js'
+import { tradingDay } from '../domain/tradingDay.js'
 
 const router = Router()
 
@@ -22,13 +23,14 @@ function rejectInvalid(res, errors) {
 
 const withAccount = { account: { select: { id: true, name: true } }, accountTrades: true }
 
-// The day a request is about, in the trader's zone. The profile's pinned zone
-// wins over the browser's, for the same reason it does on trades: a trader who
-// travels decides which clock their journal is read in.
+// The trading day a request is about — it rolls over at 5 pm Chicago, so
+// an evening Asia session plans for tomorrow — and the trader's own zone for
+// showing times. The profile's pinned zone wins over the browser's: a trader
+// who travels decides which clock their journal is read in.
 async function dayContext(userId, browserTimezone) {
   const profile = await prisma.profile.findUnique({ where: { userId } })
   const timezone = resolveTimezone(profile?.timezone, browserTimezone)
-  const today = localDate(new Date(), timezone)
+  const today = tradingDay(new Date())
   return { profile, timezone, today }
 }
 

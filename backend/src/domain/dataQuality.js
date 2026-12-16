@@ -6,6 +6,7 @@
 // exclude the row on purpose instead of trusting a repair nobody witnessed.
 
 import { computeJournalingLagMinutes } from './derived.js'
+import { tradeFigures, stopSide } from './tradeMath.js'
 
 export const DATA_QUALITY_FLAGS = {
   LEGACY_UNLINKED: 'legacy_unlinked',
@@ -14,6 +15,7 @@ export const DATA_QUALITY_FLAGS = {
   INVALID_LOT_SIZE: 'invalid_lot_size',
   MULTI_TRADE_ENTRY: 'multi_trade_entry',
   RETROACTIVE_JOURNAL: 'retroactive_journal',
+  STOP_WRONG_SIDE: 'stop_wrong_side',
 }
 
 // A v2 entry written more than an hour after the stated entry time was not
@@ -42,6 +44,11 @@ export function computeDataQualityFlags(trade) {
   if (!trade.brokerPositionId) flags.push(DATA_QUALITY_FLAGS.LEGACY_UNLINKED)
 
   if (!isNum(trade.stopLoss)) flags.push(DATA_QUALITY_FLAGS.MISSING_STOP_LOSS)
+  // A stop on the winning side of entry is not a stop; no R is computed from
+  // it. Only v2 rows: v1 was never checked for this and stays as it was read.
+  else if (trade.schemaVersion !== 1 && stopSide(trade.direction, tradeFigures(trade).avgEntry, trade.stopLoss) === 'wrong_side') {
+    flags.push(DATA_QUALITY_FLAGS.STOP_WRONG_SIDE)
+  }
 
   // Plural on purpose: either end of the price pair missing breaks the
   // R-multiple, so both count as missing prices. An open v2 trade is exempt —

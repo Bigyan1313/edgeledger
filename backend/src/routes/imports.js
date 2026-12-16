@@ -5,7 +5,8 @@ import { validateStageB } from '../domain/validation.js'
 import { computeDataQualityFlags } from '../domain/dataQuality.js'
 import { isValidTimezone } from '../domain/profile.js'
 import { parseAccountId, accountAllowed } from './ownership.js'
-import { localDate, resolveTimezone, evaluateTrade, describeViolations } from '../domain/session.js'
+import { resolveTimezone, evaluateTrade, describeViolations } from '../domain/session.js'
+import { tradingDay, sessionFor } from '../domain/tradingDay.js'
 import { accountKeyOf, governingPlan, tradesUnder, countTrade } from './sessionGate.js'
 
 const router = Router()
@@ -68,7 +69,7 @@ async function analyse(userId, body) {
     : []
   const takenIds = new Set(taken.map(t => t.brokerPositionId))
   missing.forEach(r => { if (takenIds.has(r.positionId)) r.status = 'in_journal_elsewhere' })
-  await checkAgainstPlans(userId, accountId, matched.filter(r => r.status === 'not_in_journal'), [body.localTimezone, timezone])
+  await checkAgainstPlans(userId, accountId, matched.filter(r => r.status === 'not_in_journal'))
 
   const results = matched.map(r => {
     if (r.status === 'not_in_journal') {
@@ -89,14 +90,11 @@ async function analyse(userId, body) {
 // out in time order so that the third trade of a day sees the first two. An
 // added trade is a record of something already done, so it is never refused —
 // but a broken rule is stored on it, exactly as a hand-logged rule break is.
-// The day is read in the trader's own zone, as plans are: the profile's, then
-// the browser's, then the platform's.
-async function checkAgainstPlans(userId, accountId, rows, fallbackZones) {
+// The day is the trading day, as plans are: from 5 pm Chicago, the next one.
+async function checkAgainstPlans(userId, accountId, rows) {
   if (!rows.length) return
-  const profile = await prisma.profile.findUnique({ where: { userId }, select: { timezone: true } })
-  const zone = resolveTimezone(profile?.timezone, ...fallbackZones)
   const key = accountKeyOf(accountId)
-  rows.forEach(r => { r.sessionDate = localDate(r.broker.entryAt, zone) })
+  rows.forEach(r => { r.sessionDate = tradingDay(r.broker.entryAt) })
   const dates = [...new Set(rows.map(r => r.sessionDate))]
   const [plans, first] = await Promise.all([
     prisma.tradingSession.findMany({ where: { userId, sessionDate: { in: dates } }, include: { accountTrades: true } }),
@@ -117,6 +115,34 @@ async function checkAgainstPlans(userId, accountId, rows, fallbackZones) {
     })
     if (session) counts.set(session.id, used + 1)
   }
+}
+
+const accountIdOf = (body) => { const id = parseAccountId(body.accountId); return Number.isNaN(id) ? null : id }
+
+// A trade logged by hand without a position ID, matched by its time, takes
+// the broker's first entry fill as its ID — filling a blank, not changing an
+// answer, so it is not an amendment. Not when another trade already has it.
+async function linkPositionIds(tx, userId, results) {
+  const candidates = results.filter(r => r.trade && r.by === 'time' && !r.trade.brokerPositionId && r.broker.entryIds[0])
+  if (!candidates.length) return []
+  const taken = new Set((await tx.trade.findMany({
+    where: { userId, brokerPositionId: { in: candidates.map(r => r.broker.entryIds[0]) } },
+    select: { brokerPositionId: true },
+  })).map(t => t.brokerPositionId))
+  const linked = []
+  for (const r of candidates) {
+    const id = r.broker.entryIds[0]
+    if (taken.has(id)) continue
+    const row = await tx.trade.findUnique({ where: { id: r.trade.id } })
+    if (!row || row.brokerPositionId) continue
+    await tx.trade.update({
+      where: { id: row.id },
+      data: { brokerPositionId: id, dataQualityFlags: computeDataQualityFlags({ ...row, brokerPositionId: id }) },
+    })
+    taken.add(id)
+    linked.push(row.id)
+  }
+  return linked
 }
 
 // A stable name for a broker trade between preview and apply.
@@ -172,14 +198,14 @@ router.post('/tradovate/apply', handle(async (req, res) => {
   const toClose = result.analysis.results.filter(r => r.status === 'will_close' && !r.problems.length && wanted.has(r.trade.id))
   const addKeys = new Set((Array.isArray(req.body.addKeys) ? req.body.addKeys : []).map(String))
   const toAdd = result.analysis.results
-    .filter(r => r.status === 'not_in_journal' && !r.problems.length && addKeys.has(keyOf(r.broker)))
+    .filter(r => r.status === 'not_in_journal' && !r.problems.length && addKeys.has(keyOf(r.broker)) && accountIdOf(req.body) != null)
     .sort((a, b) => a.broker.entryAt - b.broker.entryAt)
   const accountId = parseAccountId(req.body.accountId)
-  const profile = await prisma.profile.findUnique({ where: { userId: req.userId }, select: { timezone: true } })
+  const profile = await prisma.profile.findUnique({ where: { userId: req.userId }, select: { timezone: true, sessionWindows: true } })
   const captureTimezone = resolveTimezone(profile?.timezone, req.body.localTimezone, req.body.timezone)
   const now = new Date()
 
-  const { closed, added } = await prisma.$transaction(async (tx) => {
+  const { closed, added, linked } = await prisma.$transaction(async (tx) => {
     const added = []
     for (const r of toAdd) {
       const b = r.broker
@@ -191,6 +217,9 @@ router.post('/tradovate/apply', handle(async (req, res) => {
         accountId,
         schemaVersion: 2,
         importSource: 'tradovate_csv',
+        loggedAfterClose: true,
+        assetClass: 'futures',
+        marketSession: sessionFor(b.entryAt, profile?.sessionWindows),
         brokerPositionId: r.positionId,
         brokerPlatform: 'other',
         pair: b.symbol,
@@ -228,14 +257,15 @@ router.post('/tradovate/apply', handle(async (req, res) => {
       })
       if (count) ids.push(r.trade.id)
     }
-    return { closed: ids, added }
+    const linked = await linkPositionIds(tx, req.userId, result.analysis.results)
+    return { closed: ids, added, linked }
   })
 
   // Re-read after closing: the response shows the file against the journal
   // as it is now, so the trades just closed come back as already closed
   // rather than still offered for closing.
   const after = await analyse(req.userId, req.body)
-  res.json({ closed, added, ...present(after.analysis) })
+  res.json({ closed, added, linked, ...present(after.analysis) })
 }))
 
 export default router

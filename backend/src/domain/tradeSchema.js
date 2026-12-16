@@ -50,6 +50,20 @@ export const RISKY_EMOTIONAL_STATES = new Set([
 
 export const DIRECTIONS = ['long', 'short']
 
+// --- The rebuilt Log Trade screen -------------------------------------------
+
+export const ASSET_CLASSES = ['futures', 'forex', 'cfd', 'stocks', 'options', 'crypto']
+export const TRADE_TYPES = ['scalp', 'day', 'swing']
+export const GRADES = ['A+', 'A', 'B', 'C', 'F']
+
+// The chip groups on a trade. Each is a list of short labels the trader picks
+// from — and can extend, rename or prune for their account. A label is stored
+// on the trade as text, so renaming a chip later leaves the trades already
+// saved exactly as they were written.
+export const CHIP_GROUPS = ['liquidityTargets', 'confluences', 'confirmations', 'bonusConfluences', 'emotionsPositive', 'emotionsNegative']
+export const MAX_CHIP_LABEL = 60
+export const MAX_CHIPS_PER_GROUP = 40
+
 // --- Task 7: the two entry stages ------------------------------------------
 
 export const ENTRY_STAGES = ['pending_exit', 'complete']
@@ -77,6 +91,16 @@ export const STAGE_A_FIELDS = [
   'notes',
   // Why the setup qualified — an intent claim like `notes`, so it locks too.
   'setupNotes',
+  // Log Trade: what the trade was meant to be, decided at entry.
+  'assetClass',
+  'tradeType',
+  'marketSession',
+  'plannedR',
+  'liquidityTargets',
+  'confluences',
+  'confirmations',
+  'bonusConfluences',
+  'revengeTrade',
 ]
 
 // Stage B is everything only knowable after the exit. Freely editable — there
@@ -86,13 +110,21 @@ export const STAGE_B_FIELDS = [
   'exitPrice',
   'pnl',
   'exitNotes',
+  'fees',
+  'partialExits',
+  'addOns',
+  'mae',
+  'mfe',
+  'exitReason',
 ]
 
 // Not part of either stage. `accountId` is app-level bookkeeping (which
 // EdgeLedger account a trade is filed under), not a claim about the trade.
 // `screenshots` are evidence rather than a claim: attaching a chart after the
 // fact is legitimate and must not cost an amendment.
-export const UNLOCKED_METADATA_FIELDS = ['accountId', 'screenshots']
+// The name, the grade and how the trade felt are the trader's own reading of
+// it, open to revision at any time.
+export const UNLOCKED_METADATA_FIELDS = ['accountId', 'screenshots', 'name', 'grade', 'emotionsPositive', 'emotionsNegative']
 
 // --- Task 6: instruments ---------------------------------------------------
 

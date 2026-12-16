@@ -17,7 +17,7 @@ if (!TEST_DATABASE_URL) {
   console.log('TEST_DATABASE_URL is not set — skipping the database-backed API tests.')
 }
 
-let server, baseUrl, prisma, token, userId
+let server, baseUrl, prisma, token, userId, accountId
 
 // Imported dynamically: both the Prisma client and the JWT helper read their
 // configuration at module load, so the env above has to be in place first.
@@ -36,6 +36,7 @@ before(async () => {
   })
   userId = user.id
   token = signToken(userId)
+  accountId = (await prisma.account.create({ data: { userId, name: 'API 50K', mode: 'Live', brokerAccountNumber: 'LFE-0506' } })).id
 
   server = await new Promise(resolve => {
     const s = app.listen(0, () => resolve(s))
@@ -66,6 +67,7 @@ async function api(path, options = {}) {
 
 let positionCounter = 0
 const stageA = (overrides = {}) => ({
+  accountId,
   brokerPositionId: `POS-${++positionCounter}-${Date.now()}`,
   brokerAccountId: 'CT-4471',
   brokerPlatform: 'cTrader',
@@ -86,12 +88,19 @@ const stageA = (overrides = {}) => ({
 })
 
 describe('Task 1 — broker linkage', () => {
-  test('a trade without brokerPositionId is rejected with a clear message', async () => {
-    const { brokerPositionId, ...withoutId } = stageA()
-    const { status, body } = await api('/trades', { method: 'POST', body: withoutId })
+  test('a trade without a position ID is saved, and marked as not yet linked to the broker', async () => {
+    const { brokerPositionId: _id, brokerAccountId: _acct, ...withoutIds } = stageA()
+    const { status, body } = await api('/trades', { method: 'POST', body: withoutIds })
+    assert.equal(status, 201)
+    assert.equal(body.brokerPositionId, null)
+    assert.ok(body.dataQualityFlags.includes('legacy_unlinked'))
+    assert.equal(body.brokerAccountId, 'LFE-0506', "the account's own broker number is filled in")
+  })
+
+  test('the account is required', async () => {
+    const { status, body } = await api('/trades', { method: 'POST', body: stageA({ accountId: null }) })
     assert.equal(status, 400)
-    assert.match(body.error, /position ID is required/i)
-    assert.ok(body.fieldErrors.some(e => e.field === 'brokerPositionId'))
+    assert.ok(body.fieldErrors.some(e => e.field === 'accountId'))
   })
 
   test('two trades cannot share a brokerPositionId', async () => {
@@ -153,13 +162,23 @@ describe('Task 2 — journaling latency', () => {
 })
 
 describe('Task 5 — risk fields', () => {
-  test('the six rules reject bad input through the API', async () => {
+  test('a stop on the wrong side of entry is flagged, and gives no R — it is not refused', async () => {
+    for (const overrides of [{ direction: 'long', entryPrice: 2350, stopLoss: 2360 }, { direction: 'short', entryPrice: 2350, stopLoss: 2340 }]) {
+      const { status, body } = await api('/trades', { method: 'POST', body: stageA(overrides) })
+      assert.equal(status, 201)
+      assert.ok(body.dataQualityFlags.includes('stop_wrong_side'))
+      assert.equal(body.riskDollars, null)
+    }
+  })
+
+  test('the required fields and the numbers reject bad input through the API', async () => {
     const cases = [
       [{ lotSize: -16.83 }, 'lotSize'],
       [{ stopLoss: -1 }, 'stopLoss'],
-      [{ direction: 'long', entryPrice: 2350, stopLoss: 2360 }, 'stopLoss'],
-      [{ direction: 'short', entryPrice: 2350, stopLoss: 2340 }, 'stopLoss'],
       [{ entryPrice: null }, 'entryPrice'],
+      [{ pair: '' }, 'pair'],
+      [{ direction: null }, 'direction'],
+      [{ grade: 'B+' }, 'grade'],
     ]
     for (const [overrides, expectedField] of cases) {
       const { status, body } = await api('/trades', { method: 'POST', body: stageA(overrides) })
@@ -269,10 +288,10 @@ describe('Task 7 — two-stage entry', () => {
     const created = await api('/trades', { method: 'POST', body: stageA() })
     const { status, body } = await api(`/trades/${created.body.id}/amend`, {
       method: 'POST',
-      body: { fields: { stopLoss: 2400 }, reason: 'typo' }, // above entry on a long
+      body: { fields: { lotSize: -1 }, reason: 'typo' },
       })
     assert.equal(status, 400)
-    assert.ok(body.fieldErrors.some(e => e.field === 'stopLoss'))
+    assert.ok(body.fieldErrors.some(e => e.field === 'lotSize'))
 
     const untouched = await api(`/trades/${created.body.id}`)
     assert.equal(untouched.body.stopLoss, 2345)
@@ -302,6 +321,65 @@ describe('Task 7 — two-stage entry', () => {
   })
 })
 
+// The rebuilt Log Trade screen: a trade logged with its exit, partial exits
+// and fees, and the cases the trader asked to be pinned down.
+describe('logging a trade', () => {
+  const mnq = (overrides = {}) => stageA({
+    pair: 'MNQZ6', entryPrice: 25860.275, lotSize: 10, stopLoss: null, takeProfit: null,
+    technicalSetup: null, emotionalState: null, entryTimeUtc: '2026-12-16T01:43:31.000Z', ...overrides,
+  })
+
+  test('MNQ long 10, out in two halves, with fees: gross $1,142.00, net $1,123.20, 57.1 points', async () => {
+    const { status, body } = await api('/trades', {
+      method: 'POST',
+      body: mnq({ partialExits: [{ price: 25908.25, qty: 5, time: '2026-12-16T01:54:17.000Z' }, { price: 25926.5, qty: 5, time: '2026-12-16T01:55:49.000Z' }], fees: 18.8, grade: 'A' }),
+    })
+    assert.equal(status, 201)
+    assert.equal(body.entryStage, 'complete')
+    assert.equal(body.loggedAfterClose, true)
+    assert.equal(body.grossPnl, 1142)
+    assert.equal(body.pnl, 1123.2)
+    assert.equal(body.points, 57.1)
+    assert.equal(body.exitPrice, 25917.375, 'the exit price is the average of the partials')
+    assert.equal(body.rMultiple, null, 'no stop: R is blank, not 0')
+    assert.equal(body.marketSession, 'asia', '7:43 pm Chicago is the Asia session')
+    assert.equal(body.grade, 'A')
+  })
+
+  test('partial exits that do not add up to the position are refused', async () => {
+    const { status, body } = await api('/trades', { method: 'POST', body: mnq({ partialExits: [{ price: 25908.25, qty: 5 }] }) })
+    assert.equal(status, 400)
+    assert.ok(body.fieldErrors.some(e => e.field === 'partialExits'))
+  })
+
+  test('a P&L typed in overrides the worked-out one', async () => {
+    const { body } = await api('/trades', { method: 'POST', body: mnq({ exitPrice: 25917.375, pnl: 1100 }) })
+    assert.equal(body.pnl, 1100)
+  })
+
+  test('MGC long 2 at 4200, stop 4195: risk $100', async () => {
+    const { body } = await api('/trades', { method: 'POST', body: stageA({ pair: 'MGC', entryPrice: 4200, stopLoss: 4195, takeProfit: null, lotSize: 2 }) })
+    assert.equal(body.riskDollars, 100)
+  })
+
+  test('a $66 loss shows a negative R', async () => {
+    const { body } = await api('/trades', { method: 'POST', body: stageA({ pair: 'MNQ', entryPrice: 21000, stopLoss: 20980, takeProfit: null, lotSize: 1, exitPrice: 20967, exitTimeUtc: '2026-08-01T14:00:00.000Z' }) })
+    assert.equal(body.pnl, -66)
+    assert.equal(body.rMultiple, -1.65)
+  })
+
+  test('a trade with no exit is open, and its pre-trade fields lock', async () => {
+    const { body } = await api('/trades', { method: 'POST', body: stageA({ marketSession: 'ny_am', confluences: ['FVG'] }) })
+    assert.equal(body.entryStage, 'pending_exit')
+    assert.equal(body.loggedAfterClose, false)
+    const edit = await api(`/trades/${body.id}`, { method: 'PUT', body: { confluences: ['FVG', 'Order block'] } })
+    assert.equal(edit.status, 409)
+    const same = await api(`/trades/${body.id}`, { method: 'PUT', body: { confluences: ['FVG'], grade: 'B' } })
+    assert.equal(same.status, 200, 'sending a locked field unchanged is not a change')
+    assert.equal(same.body.grade, 'B')
+  })
+})
+
 describe('Task 8 — legacy rows', () => {
   test('v1 rows do not appear in the default list, and do with the explicit toggle', async () => {
     const legacy = await prisma.trade.create({
@@ -325,5 +403,25 @@ describe('Task 8 — legacy rows', () => {
 
     const { body: withLegacy } = await api('/trades?includeLegacy=true')
     assert.ok(withLegacy.some(t => t.id === legacy.id), 'the explicit toggle includes it')
+  })
+
+  test('a v1 trade still loads, unchanged, with every new field empty', async () => {
+    const legacy = await prisma.trade.create({
+      data: {
+        userId, schemaVersion: 1, entryTimeUtc: new Date('2026-06-02T08:00:00Z'), pair: 'XAUUSD', direction: 'long',
+        entryPrice: 2300, stopLoss: 2310, lotSize: 0.5, riskDollars: 75, legacySetup: 'Revenge', pnl: -150,
+        entryStage: 'complete', journaledAt: new Date('2026-06-02T08:04:00Z'), dataQualityFlags: ['legacy_unlinked'],
+      },
+    })
+    const before = await prisma.trade.findUnique({ where: { id: legacy.id } })
+    const { status, body } = await api(`/trades/${legacy.id}`)
+    assert.equal(status, 200)
+    assert.equal(body.riskDollars, 500, 'priced as v1 always was: |2300 − 2310| × 0.5 × 100, wrong side and all')
+    assert.equal(body.rMultiple, -0.3)
+    assert.deepEqual(body.dataQualityFlags, ['legacy_unlinked'])
+    assert.equal(body.loggedAfterClose, null)
+    assert.deepEqual(body.confluences, [])
+    const after = await prisma.trade.findUnique({ where: { id: legacy.id } })
+    assert.deepEqual(after, before, 'reading it wrote nothing')
   })
 })

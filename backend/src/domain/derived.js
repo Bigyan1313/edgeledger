@@ -6,6 +6,7 @@
 // stored column when a row predates schema v2.
 
 import { contractSizeFor } from './tradeSchema.js'
+import { tradeFigures, realizedR } from './tradeMath.js'
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v)
 
@@ -28,7 +29,16 @@ export function computeOutcome(pnl) {
 // Null (not zero, not a guess) when any input is missing or the instrument's
 // contract size is unknown, so a null rMultiple downstream is honest about
 // *why* it is null.
+//
+// A v2 trade is priced over its whole position — the average entry across any
+// add-ons, and their combined size — and has no risk at all when the stop is
+// on the wrong side of entry (tradeMath.js). A v1 row keeps the arithmetic it
+// was always read with, so the old trades read exactly as they did.
+//
+// Without a direction — a trade being planned before Long or Short is picked —
+// the stop's side cannot be checked, and the plain distance is used.
 export function computeRiskDollars(trade) {
+  if (trade.schemaVersion !== 1 && trade.direction) return tradeFigures(trade).riskDollars
   const { entryPrice, stopLoss, lotSize, pair } = trade
   if (!isNum(entryPrice) || !isNum(stopLoss) || !isNum(lotSize)) return null
   if (lotSize <= 0) return null
@@ -48,12 +58,10 @@ export function effectiveRiskDollars(trade) {
 }
 
 // Task 5: R-multiple — the unit that lets trades be compared across account
-// sizes and position sizes. Null when risk is unknown or zero.
+// sizes and position sizes. Null when risk is unknown or zero; its sign is
+// always the P&L's (pnl is net of fees).
 export function computeRMultiple(trade) {
-  const risk = effectiveRiskDollars(trade)
-  if (!isNum(risk) || risk === 0) return null
-  if (!isNum(trade.pnl)) return null
-  return round2(trade.pnl / risk)
+  return realizedR(trade.pnl, effectiveRiskDollars(trade))
 }
 
 // Task 2: how long after the trade was entered did the journal entry appear?

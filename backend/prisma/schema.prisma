@@ -8,12 +8,12 @@ datasource db {
 }
 
 model User {
-  id           Int       @id @default(autoincrement())
-  email        String    @unique
+  id           Int                 @id @default(autoincrement())
+  email        String              @unique
   passwordHash String? // optional: Google-only users have no password
-  googleId     String?   @unique // Google's stable user id (the "sub" claim)
+  googleId     String?             @unique // Google's stable user id (the "sub" claim)
   displayName  String?
-  createdAt    DateTime  @default(now())
+  createdAt    DateTime            @default(now())
   trades       Trade[]
   accounts     Account[]
   profile      Profile?
@@ -54,6 +54,11 @@ model Profile {
   // Seeds the position-size calculator.
   defaultRiskPercent Float?
 
+  // Session windows in Chicago time, { asia: { start, end }, ... }, and the
+  // trader's own chip lists for Log Trade. Null means the defaults.
+  sessionWindows Json?
+  chipOptions    Json?
+
   // The trader's own floor for the pre-session readiness check. Unset means the
   // app's default applies — and each session records the floor it was actually
   // judged against, so this can change without rewriting what past days meant.
@@ -71,9 +76,9 @@ model Profile {
 }
 
 model Account {
-  id              Int      @id @default(autoincrement())
+  id              Int     @id @default(autoincrement())
   userId          Int
-  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user            User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   name            String
   mode            String // "Live" | "Demo"
   propFirm        String? // for Demo accounts: prop firm name (null = plain practice / N/A)
@@ -87,15 +92,18 @@ model Account {
   drawdownType        String? // static | eod_trailing | intraday_trailing
   drawdownLockBalance Float? // a trailing floor stops rising at this balance
 
+  // The account's number at the broker; filled into every trade logged on it.
+  brokerAccountNumber String?
+
   // active | blown | inactive. A blown or unused account is hidden from the
   // pickers and the day's plan, never deleted: its trades still count in the
   // history and the stats.
   status          String    @default("active")
   statusChangedAt DateTime?
 
-  createdAt       DateTime @default(now())
-  trades          Trade[]
-  sessions        TradingSession[]
+  createdAt DateTime         @default(now())
+  trades    Trade[]
+  sessions  TradingSession[]
 }
 
 // Schema v2. Two conventions run through this model:
@@ -211,6 +219,36 @@ model Trade {
   // plan, stop or setup behind it — it records what happened, not a decision.
   importSource String?
 
+  // The rebuilt Log Trade screen (migration 20261217090000). All optional.
+  name          String?
+  assetClass    String? // futures | forex | cfd | stocks | options | crypto
+  tradeType     String? // scalp | day | swing
+  marketSession String? // asia | london | ny_am | ny_pm | none
+  // pnl is net of fees; gross is pnl + fees.
+  fees          Float?
+  grade         String? // A+ | A | B | C | F
+  plannedR      Float?
+  // [{ price, qty, time }]: exits in pieces, and contracts added after entry.
+  // With partials, exitPrice holds their size-weighted average.
+  partialExits  Json?
+  addOns        Json?
+  mae           Float? // dollars against, at worst
+  mfe           Float? // dollars in favour, at best
+  exitReason    String?
+
+  liquidityTargets String[] @default([])
+  confluences      String[] @default([])
+  confirmations    String[] @default([])
+  bonusConfluences String[] @default([])
+  emotionsPositive String[] @default([])
+  emotionsNegative String[] @default([])
+  revengeTrade     Boolean?
+
+  // True for a trade first written already closed. Its "pre-trade" fields
+  // were written knowing the result, so they are never shown as the plan.
+  // Null on trades from before this existed.
+  loggedAfterClose Boolean?
+
   createdAt DateTime @default(now())
 
   // Task 1 — a position ID identifies one position exactly once. Scoped to the
@@ -280,16 +318,16 @@ model TradingSession {
   // CHECK constraint. All four are null on a blocked day — nobody should have
   // to write a plan to be told they may not trade — and a CHECK constraint
   // requires them on every day that opened.
-  bias      String? // long | short | neutral
+  bias          String? // long | short | neutral
   // Which market session the plan is for: asia | london | new_york. Required
   // on a day that opened; null on a blocked day and on plans written before
   // it existed. The trade cap stays per account per day across sessions —
   // per-session caps would turn "2 trades" into 6.
   marketSession String?
-  wantToSee String?
-  scenarios Json? // [{ "if": string, "then": string }]
-  noTradeIf String?
-  maxTrades Int?
+  wantToSee     String?
+  scenarios     Json? // [{ "if": string, "then": string }]
+  noTradeIf     String?
+  maxTrades     Int?
 
   // Pre-market charts. Attached with the plan, and while the day is open
   // more can be added but none removed — a plan's evidence does not shrink.

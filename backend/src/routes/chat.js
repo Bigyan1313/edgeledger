@@ -3,6 +3,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import defaultPrisma from '../prisma/client.js'
 import { formatCoachContext } from '../domain/coachContext.js'
 import { localDate } from '../domain/session.js'
+import { tradingDay } from '../domain/tradingDay.js'
 import { marketSettings, reviewWindow } from '../domain/review.js'
 import { computeStanding } from '../domain/standing.js'
 import { serializeTrade } from '../domain/serialize.js'
@@ -19,7 +20,7 @@ export const SYSTEM_PROMPT = `You are Edge, the coach built into EdgeLedger — 
 ## How EdgeLedger works
 
 - Session (before the open): a readiness check first — hours slept against the trader's floor (default 6h, set in Profile) and a yes/no on being fit to trade (rested, not sick, not upset, not rushed). Failing it records a no-trade day, which then applies to every account. Passing it unlocks the plan: what has to appear before any trade, up to five if/then scenarios, the condition that means no trade today, and a limit of 1 or 2 trades. The plan locks once saved. Closing the session afterwards records whether the plan was followed.
-- Log Trade: the pre-trade record (Stage A) — entry, stop, size, setup, emotional state. It is checked against today's plan: no plan, a no-trade day, a closed session, a third trade, or an entry before the plan was written are refused. A trade already taken at the broker can still be logged, but only as a rule break, which stays marked on the trade permanently. The page shows how far the account is from its daily loss limit and drawdown floor, and what the trade being planned would risk. Trades can be filled in from a broker screenshot.
+- Log Trade: symbol, direction, entry, size and account, with stop, target, session, setup and the rest optional. A trade with no exit is an open trade whose pre-trade fields lock; one logged with its exit is marked as logged after the close. It is checked against today's plan: with no plan it is saved but tagged "no plan"; a no-trade day, a closed session, a third trade on the account, or an entry before the plan was written are refused. A trade already taken at the broker can still be logged, but only as a rule break, which stays marked on the trade permanently. Trading days roll over at 5 pm Chicago, so the Asia session counts toward the next day. The page shows how far the account is from its daily loss limit and drawdown floor, and what the trade being planned would risk. Trades can be filled in from a broker screenshot.
 - History: every trade. Close a trade (Stage B: exit, P&L), amend a locked field (recorded with the original value), import a Tradovate Performance CSV to close trades automatically from the broker's numbers, and export Trades, Sessions and Reviews as CSV.
 - Review: the price action review — what the market did, written from three hours after the market open until midnight market time, with the day's plan alongside and "did what you wanted to see actually happen?".
 - Profile: name, timezone, the sleep floor, the market open time, and each account's loss rules (daily loss limit; max drawdown that is static, end-of-day trailing or intraday trailing).
@@ -62,7 +63,7 @@ export async function gatherCoachData(prisma, userId, now = new Date()) {
 
   const [sessions, accounts, recent, reviews, writtenToday] = await Promise.all([
     prisma.tradingSession.findMany({
-      where: { userId, sessionDate: today },
+      where: { userId, sessionDate: tradingDay(now) },
       include: { account: { select: { name: true } }, accountTrades: true },
       orderBy: { openedAt: 'asc' },
     }),
@@ -76,7 +77,7 @@ export async function gatherCoachData(prisma, userId, now = new Date()) {
   for (const account of accounts.filter(a => a.startingBalance != null)) {
     const trades = await prisma.trade.findMany({
       where: { userId, accountId: account.id },
-      select: { entryStage: true, pnl: true, exitTimeUtc: true, entryTimeUtc: true, pair: true, entryPrice: true, stopLoss: true, lotSize: true },
+      select: { entryStage: true, pnl: true, exitTimeUtc: true, entryTimeUtc: true, pair: true, entryPrice: true, stopLoss: true, lotSize: true, direction: true, addOns: true, schemaVersion: true },
     })
     standings.push({ name: account.name, standing: computeStanding({ account, trades, now, timeZone: timezone }) })
   }

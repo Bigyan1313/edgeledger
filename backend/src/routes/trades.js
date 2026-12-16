@@ -1,8 +1,10 @@
 import { Router } from 'express'
 import prisma from '../prisma/client.js'
-import { DEFAULT_BROKER_PLATFORM, SCHEMA_VERSION } from '../domain/tradeSchema.js'
-import { coerceStageA, coerceStageB } from '../domain/coerce.js'
-import { validateStageA, validateStageB, validateAmendment } from '../domain/validation.js'
+import { SCHEMA_VERSION } from '../domain/tradeSchema.js'
+import { coerceStageA, coerceStageB, coerceUnlocked } from '../domain/coerce.js'
+import { validateStageA, validateStageB, validateAmendment, validateUnlocked } from '../domain/validation.js'
+import { tradeFigures } from '../domain/tradeMath.js'
+import { sessionFor } from '../domain/tradingDay.js'
 import { computeDataQualityFlags } from '../domain/dataQuality.js'
 import { serializeTrade, serializeTrades } from '../domain/serialize.js'
 import { accountAllowed } from './ownership.js'
@@ -44,18 +46,40 @@ function duplicatePositionResponse(res, brokerPositionId) {
 function renderForAudit(value) {
   if (value === null || value === undefined) return null
   if (value instanceof Date) return value.toISOString()
+  if (typeof value === 'object') return JSON.stringify(value)
   return String(value)
 }
 
-// Dates compare by instant, everything else by value.
+// Dates compare by instant, lists and objects by content, everything else by
+// value. An empty chip list and a missing one are the same answer.
 function fieldChanged(before, after) {
   if (before instanceof Date || after instanceof Date) {
     const b = before instanceof Date ? before.getTime() : null
     const a = after instanceof Date ? after.getTime() : null
     return b !== a
   }
+  if (Array.isArray(before) || Array.isArray(after) || typeof before === 'object' || typeof after === 'object') {
+    const norm = (v) => (v == null || (Array.isArray(v) && v.length === 0) ? null : JSON.stringify(v))
+    return norm(before) !== norm(after)
+  }
   return before !== after
 }
+
+// A result's derived parts: with partial exits the exit price is their
+// average, and a P&L left blank is worked out from the fills, net of fees.
+// On an edit, a P&L not mentioned is left alone — it may be the trader's own
+// figure or the broker's — and only a P&L sent blank is worked out again.
+function withResult(trade, input, { editing = false } = {}) {
+  const merged = { ...trade, ...input }
+  const figures = tradeFigures(merged)
+  const out = { ...input }
+  if (Array.isArray(input.partialExits) && input.partialExits.length) out.exitPrice = figures.avgExit
+  const sentBlank = Object.prototype.hasOwnProperty.call(input, 'pnl') && input.pnl == null
+  if ((editing ? sentBlank : input.pnl == null) && figures.netPnl != null) out.pnl = figures.netPnl
+  return out
+}
+
+const hasExit = (input) => input.exitPrice != null || (Array.isArray(input.partialExits) && input.partialExits.length > 0)
 
 // GET /api/trades — list THIS user's trades, newest first.
 //
@@ -88,43 +112,59 @@ router.get('/', handle(async (req, res) => {
 // property of the data rather than a promise about the user's habits.
 router.post('/', handle(async (req, res) => {
   const input = coerceStageA(req.body)
-  // A platform is the one Stage A value with a sensible default, because it is
-  // a property of the account rather than a judgement about the trade.
-  if (input.brokerPlatform == null) input.brokerPlatform = DEFAULT_BROKER_PLATFORM
+  const result = coerceStageB(req.body)
+  const extra = coerceUnlocked(req.body)
+  const screenshots = Array.isArray(req.body.screenshots) ? req.body.screenshots : []
+  const closed = hasExit(result)
 
-  const errors = validateStageA(input)
+  // The account is required: a trade belongs to an account, and the cap and
+  // the loss limits are per account.
+  if (req.body.accountId == null || req.body.accountId === '') {
+    return rejectInvalid(res, [{ field: 'accountId', message: 'Choose the account this trade was on.' }])
+  }
+  const account = await prisma.account.findFirst({ where: { id: Number(req.body.accountId), userId: req.userId } })
+  if (!account) return res.status(400).json({ error: 'Invalid account' })
+  const accountId = account.id
+
+  // Filled in rather than asked for: the account's own broker number, the
+  // trader's platform and zone, and the session from the entry time.
+  const profile = await prisma.profile.findUnique({ where: { userId: req.userId } })
+  if (input.brokerAccountId == null && account.brokerAccountNumber) input.brokerAccountId = account.brokerAccountNumber
+  if (input.brokerPlatform == null) input.brokerPlatform = profile?.defaultBrokerPlatform || 'other'
+  if (input.captureTimezone == null) input.captureTimezone = profile?.timezone || 'UTC'
+  if (input.marketSession == null && input.entryTimeUtc) input.marketSession = sessionFor(input.entryTimeUtc, profile?.sessionWindows)
+
+  const errors = [
+    ...validateStageA(input),
+    ...validateUnlocked({ ...extra, screenshots }),
+    ...(closed && input.entryTimeUtc ? validateStageB(result, input, { requireExitTime: false }) : []),
+  ]
   if (errors.length) return rejectInvalid(res, errors)
 
-  const accountId = req.body.accountId ?? null
-  if (!(await accountAllowed(accountId, req.userId))) {
-    return res.status(400).json({ error: 'Invalid account' })
-  }
-
-  // The session gate. A trade that breaks the day's plan is refused — unless
-  // the request says, explicitly, that the trade was already taken and is
-  // being logged as a rule break. Refusing that case outright would not stop
-  // the trade (it already happened at the broker); it would only keep it out
-  // of the journal, and the trades taken against the plan are precisely the
-  // ones the journal most needs to see.
-  const gate = await sessionGateFor({
-    userId: req.userId,
-    accountId: accountId == null ? null : Number(accountId),
-    entryTimeUtc: input.entryTimeUtc,
-    captureTimezone: input.captureTimezone,
-  })
+  // The session gate. Writing no plan today is a warning, recorded on the
+  // trade as "no plan". A no-trade day, a closed session, a third trade on the
+  // account, or an entry before the plan was written refuse the trade —
+  // unless the request says, explicitly, that it was already taken and is
+  // being logged as a rule break. A trade logged with its exit already
+  // happened, so it is never refused; whatever it broke is recorded on it.
+  const gate = await sessionGateFor({ userId: req.userId, accountId, entryTimeUtc: input.entryTimeUtc })
+  const blocking = gate.violations.filter(v => v !== 'no_session_plan')
   const acknowledged = req.body.acknowledgeRuleBreak === true
-  if (gate.violations.length && !acknowledged) return sessionRulesResponse(res, gate)
+  if (!closed && blocking.length && !acknowledged) return sessionRulesResponse(res, { ...gate, violations: blocking })
 
   // Task 2: journaledAt is set here, server-side, and never written again.
   // A client-supplied value would defeat the entire point of the field.
   const journaledAt = new Date()
   const draft = {
     ...input,
-    screenshots: Array.isArray(req.body.screenshots) ? req.body.screenshots : [],
-    accountId: accountId == null ? null : Number(accountId),
+    ...(closed ? withResult(input, result) : {}),
+    ...extra,
+    screenshots,
+    accountId,
     userId: req.userId,
     schemaVersion: SCHEMA_VERSION,
-    entryStage: 'pending_exit',
+    entryStage: closed ? 'complete' : 'pending_exit',
+    loggedAfterClose: closed,
     journaledAt,
     sessionId: gate.session?.id ?? null,
     ruleViolations: gate.violations,
@@ -134,7 +174,7 @@ router.post('/', handle(async (req, res) => {
     const trade = await prisma.$transaction(async (tx) => {
       // maxTrades is immutable, so the value read above is safe to count against.
       if (gate.session) {
-        await countTrade(tx, { session: gate.session, accountKey: gate.accountKey, withinRules: gate.violations.length === 0 })
+        await countTrade(tx, { session: gate.session, accountKey: gate.accountKey, withinRules: !closed && gate.violations.length === 0 })
       }
       return tx.trade.create({
         data: { ...draft, dataQualityFlags: computeDataQualityFlags(draft) },
@@ -185,9 +225,12 @@ router.post('/:id/close', handle(async (req, res) => {
   })
   if (!existing) return res.status(404).json({ error: 'Trade not found' })
 
-  const input = coerceStageB(req.body)
-  const errors = validateStageB(input, existing)
+  if (existing.entryStage === 'complete') return res.status(409).json({ error: 'This trade is already closed. Edit its result instead.' })
+  const raw = coerceStageB(req.body)
+  const extra = coerceUnlocked(req.body)
+  const errors = [...validateStageB(raw, existing), ...validateUnlocked(extra)]
   if (errors.length) return rejectInvalid(res, errors)
+  const input = { ...withResult(existing, raw), ...extra }
 
   const merged = { ...existing, ...input, entryStage: 'complete' }
   const trade = await prisma.trade.update({
@@ -224,7 +267,7 @@ router.put('/:id', handle(async (req, res) => {
     })
   }
 
-  const input = coerceStageB(req.body)
+  const input = { ...coerceStageB(req.body), ...coerceUnlocked(req.body) }
 
   if (Object.prototype.hasOwnProperty.call(req.body, 'accountId')) {
     if (!(await accountAllowed(req.body.accountId, req.userId))) {
@@ -248,13 +291,17 @@ router.put('/:id', handle(async (req, res) => {
   if (Array.isArray(req.body.screenshots)) {
     input.screenshots = req.body.screenshots
   }
+  const unlockedErrors = validateUnlocked(input)
+  if (unlockedErrors.length) return rejectInvalid(res, unlockedErrors)
 
   // Re-validate a closed trade against the Stage B rules, so it cannot be edited
   // into a state it could never have been closed in. An open trade has no result
   // to check yet — it reaches Stage B through /close.
   if (existing.entryStage === 'complete') {
-    const errors = validateStageB({ ...existing, ...input }, existing)
+    const resultFields = coerceStageB(req.body)
+    const errors = validateStageB({ ...existing, ...resultFields }, existing, { requireExitTime: false })
     if (errors.length) return rejectInvalid(res, errors)
+    Object.assign(input, withResult(existing, resultFields, { editing: true }))
   }
 
   const merged = { ...existing, ...input }

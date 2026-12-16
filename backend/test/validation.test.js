@@ -30,65 +30,54 @@ test('a well-formed Stage A entry is accepted', () => {
   assert.deepEqual(validateStageA(validStageA()), [])
 })
 
-// --- Task 1: broker linkage ------------------------------------------------
+// --- What is required now ---------------------------------------------------
+//
+// Symbol, direction, entry, size and the entry time. Everything else is
+// optional: a missing stop, setup or position ID is flagged on the trade
+// (dataQuality.js), not refused. What is given must still make sense.
 
-test('Task 1: a trade without brokerPositionId is rejected with a clear message', () => {
-  const errors = validateStageA({ ...validStageA(), brokerPositionId: undefined })
-  assert.ok(fieldsWithErrors(errors).includes('brokerPositionId'))
-  const message = errors.find(e => e.field === 'brokerPositionId').message
-  assert.match(message, /required/i)
-  assert.match(message, /broker/i)
+test('the position ID and broker account are optional — the import fills the ID in later', () => {
+  const { brokerPositionId: _p, brokerAccountId: _a, ...withoutIds } = validStageA()
+  assert.deepEqual(validateStageA(withoutIds), [])
 })
 
-test('Task 1: brokerAccountId and a known platform are both required', () => {
-  const errors = validateStageA({ ...validStageA(), brokerAccountId: '  ', brokerPlatform: 'Tradovate' })
-  assert.ok(fieldsWithErrors(errors).includes('brokerAccountId'))
+test('a platform that is given must be a known one', () => {
+  const errors = validateStageA({ ...validStageA(), brokerPlatform: 'Tradovate' })
   assert.ok(fieldsWithErrors(errors).includes('brokerPlatform'))
 })
 
-// --- Task 3: two orthogonal axes, neither defaulted ------------------------
-
-test('Task 3: both setup axes are required with no default', () => {
-  const { technicalSetup, emotionalState, ...withoutAxes } = validStageA()
-  const errors = validateStageA(withoutAxes)
-  assert.ok(fieldsWithErrors(errors).includes('technicalSetup'))
-  assert.ok(fieldsWithErrors(errors).includes('emotionalState'))
+test('setup and emotional state are optional; a revenge trade keeps its setup', () => {
+  const { technicalSetup: _t, emotionalState: _e, ...withoutAxes } = validStageA()
+  assert.deepEqual(validateStageA(withoutAxes), [])
+  assert.deepEqual(validateStageA({ ...validStageA(), technicalSetup: 'Break & retest', emotionalState: 'Revenge' }), [])
 })
 
-test('Task 3: a revenge trade keeps its technical setup — the axes are independent', () => {
-  const errors = validateStageA({
-    ...validStageA(),
-    technicalSetup: 'Break & retest',
-    emotionalState: 'Revenge',
-  })
-  assert.deepEqual(errors, [])
+test("a setup is any short label from the trader's own chips; the old single emotion keeps its list", () => {
+  assert.deepEqual(validateStageA({ ...validStageA(), technicalSetup: 'Silver bullet' }), [])
+  assert.ok(fieldsWithErrors(validateStageA({ ...validStageA(), technicalSetup: 'x'.repeat(81) })).includes('technicalSetup'))
+  assert.ok(fieldsWithErrors(validateStageA({ ...validStageA(), emotionalState: 'Bored' })).includes('emotionalState'))
 })
 
-test('Task 3: the retired v1 setup values are no longer accepted', () => {
-  for (const retired of ['Other', 'News / Full-port', 'FOMO / Impulsive']) {
-    const errors = validateStageA({ ...validStageA(), technicalSetup: retired })
-    assert.ok(
-      fieldsWithErrors(errors).includes('technicalSetup'),
-      `expected "${retired}" to be rejected as a technical setup`
-    )
+test('a yes/no left unanswered stays unanswered; one that is sent must be a real answer', () => {
+  const { followedChecklist: _f, fullPort: _p, ...unanswered } = validStageA()
+  assert.deepEqual(validateStageA(unanswered), [])
+  assert.ok(fieldsWithErrors(validateStageA({ ...validStageA(), followedChecklist: 'yes' })).includes('followedChecklist'))
+  assert.deepEqual(validateStageA({ ...validStageA(), followedChecklist: false, fullPort: false }), [])
+})
+
+test('the new fields take only their own values', () => {
+  const bad = validateStageA({ ...validStageA(), assetClass: 'bonds', tradeType: 'position', marketSession: 'tokyo', plannedR: -1 })
+  for (const f of ['assetClass', 'tradeType', 'marketSession', 'plannedR']) assert.ok(fieldsWithErrors(bad).includes(f), f)
+  assert.deepEqual(validateStageA({ ...validStageA(), assetClass: 'futures', tradeType: 'scalp', marketSession: 'ny_am', plannedR: 2 }), [])
+})
+
+test('futures symbols as platforms write them are accepted', () => {
+  for (const pair of ['ES', 'NQ', 'MNQZ6', '/MNQZ6', 'MNQ 12-26', 'MNQ1!', 'XAUUSD.pro']) {
+    assert.deepEqual(validateStageA({ ...validStageA(), pair }), [], pair)
   }
 })
 
-// --- Task 4: no silent defaults --------------------------------------------
-
-test('Task 4: followedChecklist and fullPort must be answered explicitly', () => {
-  const { followedChecklist, fullPort, ...unanswered } = validStageA()
-  const errors = validateStageA(unanswered)
-  assert.ok(fieldsWithErrors(errors).includes('followedChecklist'))
-  assert.ok(fieldsWithErrors(errors).includes('fullPort'))
-})
-
-test('Task 4: false is an answer, and is accepted as one', () => {
-  const errors = validateStageA({ ...validStageA(), followedChecklist: false, fullPort: false })
-  assert.deepEqual(errors, [])
-})
-
-// --- Task 5: the six validation rules --------------------------------------
+// --- Task 5: the numbers ------------------------------------------------------
 
 test('Task 5 rule 1: lotSize must be > 0, including the v1 negatives', () => {
   for (const lotSize of [-16.83, -0.5, 0]) {
@@ -98,25 +87,15 @@ test('Task 5 rule 1: lotSize must be > 0, including the v1 negatives', () => {
   }
 })
 
-test('Task 5 rule 2: stopLoss is required and must be > 0', () => {
-  const missing = validateStageA({ ...validStageA(), stopLoss: null })
-  assert.match(missing.find(e => e.field === 'stopLoss').message, /required/i)
-
+test('a stop is optional, and must be a price above 0 when given', () => {
+  assert.deepEqual(validateStageA({ ...validStageA(), stopLoss: null }), [])
   const negative = validateStageA({ ...validStageA(), stopLoss: -1 })
   assert.match(negative.find(e => e.field === 'stopLoss').message, /greater than 0/)
 })
 
-test('Task 5 rule 3: for a long, stopLoss must be below entryPrice', () => {
-  const errors = validateStageA({ ...validStageA(), direction: 'long', entryPrice: 2350, stopLoss: 2360 })
-  assert.match(errors.find(e => e.field === 'stopLoss').message, /long.*below entry/i)
-})
-
-test('Task 5 rule 4: for a short, stopLoss must be above entryPrice', () => {
-  const errors = validateStageA({ ...validStageA(), direction: 'short', entryPrice: 2350, stopLoss: 2340 })
-  assert.match(errors.find(e => e.field === 'stopLoss').message, /short.*above entry/i)
-
-  const ok = validateStageA({ ...validStageA(), direction: 'short', entryPrice: 2350, stopLoss: 2360 })
-  assert.deepEqual(ok, [])
+test('a stop on the wrong side of entry is warned about and flagged, not refused', () => {
+  assert.deepEqual(validateStageA({ ...validStageA(), direction: 'long', entryPrice: 2350, stopLoss: 2360 }), [])
+  assert.deepEqual(validateStageA({ ...validStageA(), direction: 'short', entryPrice: 2350, stopLoss: 2340 }), [])
 })
 
 test('Task 5: entryPrice is required', () => {
@@ -199,20 +178,17 @@ test('Task 6: captureTimezone must be a real IANA zone', () => {
   }
 })
 
-test('Task 6: an unparseable entry timestamp is rejected', () => {
+test('Task 6: an entry time is required', () => {
   const errors = validateStageA({ ...validStageA(), entryTimeUtc: null })
-  assert.match(errors.find(e => e.field === 'entryTimeUtc').message, /ISO 8601/)
+  assert.match(errors.find(e => e.field === 'entryTimeUtc').message, /required/)
 })
 
 test('every rule reports its own field, so the form can mark them individually', () => {
   const errors = validateStageA({})
   const fields = new Set(fieldsWithErrors(errors))
-  for (const expected of [
-    'brokerPositionId', 'brokerAccountId', 'brokerPlatform', 'pair', 'direction',
-    'entryTimeUtc', 'captureTimezone', 'entryPrice', 'stopLoss', 'lotSize',
-    'technicalSetup', 'emotionalState', 'followedChecklist', 'fullPort',
-  ]) {
+  for (const expected of ['pair', 'direction', 'entryTimeUtc', 'entryPrice', 'lotSize']) {
     assert.ok(fields.has(expected), `expected an error for ${expected}`)
   }
+  assert.equal(fields.size, 5, `only the five required fields: ${[...fields]}`)
   assert.ok(errors.every(e => e.message.length > 0))
 })

@@ -245,11 +245,18 @@ describe('the trade gate', () => {
     assert.equal((await sessionRow(sessionId)).tradesLogged, 3, 'the plan keeps the day total')
   })
 
-  test('a trade with no account is counted on its own', async () => {
+  test('a trade needs an account', async () => {
     const { status, body } = await api('/trades', { method: 'POST', body: trade(null) })
+    assert.equal(status, 400)
+    assert.ok(body.fieldErrors.some(e => e.field === 'accountId'))
+  })
+
+  test('a trade logged with its exit is never refused — what it broke is recorded on it', async () => {
+    const { status, body } = await api('/trades', { method: 'POST', body: trade(lucid(), { exitPrice: 21010, exitTimeUtc: new Date().toISOString() }) })
     assert.equal(status, 201)
-    assert.equal(body.sessionId, sessionId)
-    assert.equal(await countFor(sessionId, 0), 1)
+    assert.deepEqual(body.ruleViolations, ['over_trade_cap'])
+    assert.equal(body.loggedAfterClose, true)
+    assert.equal(await countFor(sessionId, lucid()), 3)
   })
 
   test('a trade already taken can be logged — but only as a recorded rule break', async () => {
@@ -257,7 +264,7 @@ describe('the trade gate', () => {
     assert.equal(status, 201)
     assert.deepEqual(body.ruleViolations, ['over_trade_cap'])
     assert.equal(body.sessionId, sessionId)
-    assert.equal(await countFor(sessionId, lucid()), 3)
+    assert.equal(await countFor(sessionId, lucid()), 4)
   })
 
   test('only a literal true acknowledges — a truthy string does not', async () => {
@@ -336,7 +343,7 @@ describe('pre-market charts on the plan', () => {
     const one = await api(`/sessions/${sessionId}/screenshots`, { method: 'POST', body: { screenshots: [IMG, IMG] } })
     assert.equal(one.status, 200)
     assert.equal(one.body.screenshots.length, 2)
-    assert.equal(one.body.accounts.length, 5, 'the reply still carries each account')
+    assert.equal(one.body.accounts.length, 4, 'the reply still carries each account')
     const over = await api(`/sessions/${sessionId}/screenshots`, { method: 'POST', body: { screenshots: [IMG, IMG] } })
     assert.equal(over.status, 400)
     assert.match(over.body.error, /at most 3 charts; this one has 2/)
@@ -352,7 +359,7 @@ describe('pre-market charts on the plan', () => {
     const row = (await api('/sessions')).body.find(s => s.id === sessionId)
     assert.equal(row.screenshots, undefined)
     assert.equal(row.screenshotCount, 2)
-    assert.deepEqual(row.accounts.map(a => a.name).sort(), ['Blown 25K', 'Lucid 50K', 'No account', 'Race', 'Tradeify 50K'])
+    assert.deepEqual(row.accounts.map(a => a.name).sort(), ['Blown 25K', 'Lucid 50K', 'Race', 'Tradeify 50K'])
   })
 
   test("another user's plan cannot be given charts", async () => {
@@ -436,7 +443,7 @@ describe('a tired day', () => {
   })
 
   test('a blocked day refuses trades on every account', async () => {
-    for (const id of [lucid(), users.tired.accounts.Race.id, null]) {
+    for (const id of [lucid(), users.tired.accounts.Race.id]) {
       const { status, body } = await api('/trades', { method: 'POST', body: trade(id) })
       assert.equal(status, 409)
       assert.deepEqual(body.violations.map(v => v.code), ['trading_while_blocked'])
@@ -485,9 +492,11 @@ describe('a per-account plan written before the change', () => {
     assert.deepEqual(second.body.violations.map(v => v.code), ['over_trade_cap'])
   })
 
-  test('the other accounts need the day plan, which can still be written', async () => {
+  test('the other accounts have no plan yet — a warning, saved and tagged — and the day plan can still be written', async () => {
     const before = await api('/trades', { method: 'POST', body: trade(tradeify()) })
-    assert.deepEqual(before.body.violations.map(v => v.code), ['no_session_plan'])
+    assert.equal(before.status, 201)
+    assert.deepEqual(before.body.ruleViolations, ['no_session_plan'])
+    assert.equal(before.body.sessionId, null)
     const written = await api('/sessions', { method: 'POST', body: plan() })
     assert.equal(written.status, 201)
     const after = await api('/trades', { method: 'POST', body: trade(tradeify()) })

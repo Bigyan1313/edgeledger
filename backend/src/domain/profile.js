@@ -5,13 +5,21 @@
 // default, for the same reason the trade model refuses defaults — a value
 // nobody chose is indistinguishable from one they did once it is stored.
 
-import { BROKER_PLATFORMS } from './tradeSchema.js'
+import { BROKER_PLATFORMS, CHIP_GROUPS } from './tradeSchema.js'
+import { validateSessionWindows } from './tradingDay.js'
+import { toChipList } from './coerce.js'
 
 export const PROFILE_FIELDS = [
   'displayName', 'timezone', 'baseCurrency',
   'defaultBrokerPlatform', 'defaultBrokerAccountId', 'defaultRiskPercent',
   'minSleepHours', 'marketOpenTime', 'marketTimezone',
+  'sessionWindows', 'chipOptions',
 ]
+
+// The chip lists a trader can make their own: the trade's chip groups, plus
+// their setups and exit reasons.
+export const CHIP_OPTION_KEYS = ['setups', 'exitReasons', ...CHIP_GROUPS]
+const JSON_FIELDS = new Set(['sessionWindows', 'chipOptions'])
 
 // Display-only. Nothing is ever converted between currencies: a converted P&L
 // is a number the journal did not witness, and it would silently depend on
@@ -92,6 +100,12 @@ export function validateProfile(input) {
     add('marketTimezone', 'Market timezone must be an IANA zone name like America/New_York.')
   }
 
+  if (input.sessionWindows !== undefined) errors.push(...validateSessionWindows(input.sessionWindows))
+  if (input.chipOptions != null) {
+    if (typeof input.chipOptions !== 'object' || Array.isArray(input.chipOptions)) add('chipOptions', 'Chip options must be an object of lists.')
+    else for (const key of Object.keys(input.chipOptions)) if (!CHIP_OPTION_KEYS.includes(key)) add('chipOptions', `Unknown chip group "${key}".`)
+  }
+
   return errors
 }
 
@@ -102,6 +116,15 @@ export function coerceProfile(body) {
   for (const field of PROFILE_FIELDS) {
     if (!Object.prototype.hasOwnProperty.call(body, field)) continue
     const value = body[field]
+    if (JSON_FIELDS.has(field)) {
+      if (value == null) { out[field] = null; continue }
+      // A chip group arrives as a list of labels; each is cleaned like a
+      // trade's chips, so the two can never disagree about what a label is.
+      out[field] = field === 'chipOptions' && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, toChipList(v)]))
+        : value
+      continue
+    }
     if (blank(value)) { out[field] = null; continue }
     if (field === 'defaultRiskPercent' || field === 'minSleepHours') { out[field] = Number(value); continue }
     if (field === 'baseCurrency') { out[field] = String(value).trim().toUpperCase(); continue }

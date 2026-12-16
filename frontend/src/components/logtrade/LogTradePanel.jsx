@@ -11,15 +11,17 @@ import { GateStrip, StandingStrip, RefusalPanel } from './strips.jsx'
 import { TradeInfoCard, ExecutionCard, GradeCard, NotesCard, LockedCard, ResultCard } from './BasicFields.jsx'
 import { emptyForm, tradeToForm, toPayload, resultPayload, liveFigures, landing, toInstant, hasExit, hasPartials, filledCount, nowParts } from './form.js'
 import { FillsCard, ExcursionCard, SetupCard, EmotionsCard } from './AdvancedFields.jsx'
+import NoTradeDayFields from './NoTradeDay.jsx'
+import { noTradeDaysApi } from '../../api/noTradeDays.js'
 import { listDrafts, saveDraft, deleteDraft, newDraftId } from '../../utils/drafts.js'
-import { DEFAULT_SESSION_WINDOWS, effectiveWindows, SESSIONS } from '../../utils/tradingDay.js'
+import { DEFAULT_SESSION_WINDOWS, effectiveWindows, SESSIONS, tradingDay } from '../../utils/tradingDay.js'
 import { isoToZonedInput } from '../../utils/datetime.js'
 import { inputCls } from './styles.js'
 
 const TABS = [
   { id: 'basic', label: 'Basic' },
   { id: 'advanced', label: 'Advanced' },
-  { id: 'noTrade', label: 'No Trade Day', soon: true },
+  { id: 'noTrade', label: 'No Trade Day' },
 ]
 
 // The fields that lock when an open trade is saved, as the amend path takes them.
@@ -36,7 +38,7 @@ const AMENDABLE = ['pair', 'direction', 'entryTimeUtc', 'assetClass', 'tradeType
 //   amend   an open or closed trade's locked fields, changed on the record
 export default function LogTradePanel({
   mode = 'new', trade = null, accounts, allAccounts = accounts, profile, timeZone,
-  initialAccountId = null, onClose, onSaved, onImportCsv, onGoSession, onGoAccounts, onProfileSaved,
+  initialAccountId = null, onClose, onSaved, onSavedNoTradeDay, onImportCsv, onGoSession, onGoAccounts, onProfileSaved,
 }) {
   const sessionWindows = profile?.sessionWindows ?? null
   const [form, setForm] = useState(() => {
@@ -54,6 +56,25 @@ export default function LogTradePanel({
   const [reason, setReason] = useState('')
   const [reading, setReading] = useState(false)
   const [menu, setMenu] = useState(null) // 'import' | 'settings'
+
+  // No Trade Day: its own small form, kept apart from the trade's so moving
+  // between tabs loses neither. The day's existing record, if any, is loaded.
+  const [ntd, setNtd] = useState(() => ({ date: tradingDay(new Date()), outcome: '', notes: '', screenshots: [] }))
+  const [ntdStatus, setNtdStatus] = useState(null)
+  const setN = (k, v) => {
+    setNtd(n => ({ ...n, [k]: v }))
+    setErrors(prev => { if (!prev[k]) return prev; const next = { ...prev }; delete next[k]; return next })
+  }
+  useEffect(() => {
+    if (tab !== 'noTrade' || !/^\d{4}-\d{2}-\d{2}$/.test(ntd.date)) return
+    let cancelled = false
+    noTradeDaysApi.day(ntd.date).then(d => {
+      if (cancelled) return
+      setNtdStatus(d)
+      if (d.record) setNtd(n => ({ ...n, outcome: d.record.outcome, notes: d.record.notes ?? '', screenshots: d.record.screenshots ?? [] }))
+    }).catch(() => { if (!cancelled) setNtdStatus(null) })
+    return () => { cancelled = true }
+  }, [tab, ntd.date])
 
   // Drafts: new trades only. The prompt offers what is already on this device.
   const [drafts, setDrafts] = useState(() => (mode === 'new' ? listDrafts() : []))
@@ -139,7 +160,28 @@ export default function LogTradePanel({
     return e
   }
 
+  const saveNoTradeDay = async () => {
+    const e = {}
+    if (!ntd.date) e.date = 'Choose the day.'
+    if (!ntd.outcome) e.outcome = 'How was it — followed the rules, missed a trade, or a day off?'
+    setErrors(e); setError(null)
+    if (Object.keys(e).length) return
+    setSaving(true)
+    try {
+      const body = { outcome: ntd.outcome, notes: ntd.notes, screenshots: ntd.screenshots }
+      const saved = ntdStatus?.record ? await noTradeDaysApi.update(ntdStatus.record.id, body) : await noTradeDaysApi.create({ date: ntd.date, ...body })
+      onSavedNoTradeDay?.(saved)
+    } catch (err) {
+      const fe = Object.fromEntries((err.fieldErrors ?? []).map(f => [f.field, f.message]))
+      setErrors(fe)
+      setError(Object.keys(fe).length ? null : err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const save = async ({ acknowledgeRuleBreak = false } = {}) => {
+    if (mode === 'new' && tab === 'noTrade') return saveNoTradeDay()
     const e = localErrors()
     setErrors(e); setError(null); setRefusal(null)
     if (Object.keys(e).length) return
@@ -205,7 +247,8 @@ export default function LogTradePanel({
   }
 
   const title = { new: 'Log Trade', close: `Close trade #${trade?.id}`, review: `Edit result · #${trade?.id}`, amend: `Amend · #${trade?.id}` }[mode]
-  const saveLabel = saving ? 'Saving…' : {
+  const noTrade = mode === 'new' && tab === 'noTrade'
+  const saveLabel = saving ? 'Saving…' : noTrade ? 'Save no trade day' : {
     new: closedNow ? 'Save closed trade' : 'Save open trade',
     close: 'Close trade', review: 'Save result', amend: 'Save amendment',
   }[mode]
@@ -275,16 +318,20 @@ export default function LogTradePanel({
           ) : (
             <div className="grid lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] gap-4 px-4 sm:px-6 py-4 sm:py-5">
               <div className="space-y-4 min-w-0">
-                <input value={form.name} onChange={e => set('name', e.target.value)} placeholder="Trade name (optional)" aria-label="Trade name"
-                  maxLength={80} className={`md:hidden ${inputCls()}`} />
+                {!noTrade && (
+                  <input value={form.name} onChange={e => set('name', e.target.value)} placeholder="Trade name (optional)" aria-label="Trade name"
+                    maxLength={80} className={`md:hidden ${inputCls()}`} />
+                )}
 
-                {mode === 'new' && gate && <GateStrip gate={gate} onGoSession={onGoSession} loggingClosed={closedNow} />}
-                {mode === 'new' && form.accountId != null && standing?.accountId === form.accountId && (
+                {mode === 'new' && !noTrade && gate && <GateStrip gate={gate} onGoSession={onGoSession} loggingClosed={closedNow} />}
+                {mode === 'new' && !noTrade && form.accountId != null && standing?.accountId === form.accountId && (
                   <StandingStrip standing={standing} pricedInput={Boolean(form.pair && form.entryPrice && form.stopLoss && form.lotSize)} onGoAccounts={onGoAccounts} />
                 )}
                 {reading && <ScreenshotImport onApply={applyExtraction} onDismiss={() => setReading(false)} />}
 
-                {(mode === 'close' || mode === 'review') ? (
+                {noTrade ? (
+                  <NoTradeDayFields value={ntd} set={setN} errors={errors} status={ntdStatus && ntdStatus.date === ntd.date ? ntdStatus : { loading: true }} />
+                ) : (mode === 'close' || mode === 'review') ? (
                   <>
                     <LockedCard trade={trade} accountName={accountName} />
                     <ResultCard form={form} set={set} errors={errors} figures={figures} />
@@ -328,7 +375,9 @@ export default function LogTradePanel({
                 )}
               </div>
               <aside className="lg:sticky lg:top-0 self-start space-y-3 min-w-0">
-                <Pictures value={form.screenshots} onChange={v => set('screenshots', v)} />
+                {noTrade
+                  ? <Pictures value={ntd.screenshots} onChange={v => setN('screenshots', v)} />
+                  : <Pictures value={form.screenshots} onChange={v => set('screenshots', v)} />}
               </aside>
             </div>
           )}
@@ -340,7 +389,8 @@ export default function LogTradePanel({
             <div className="flex-1 min-w-0 text-xs">
               {error && <p className="text-loss/90">{error}</p>}
               {!error && errorCount > 0 && <p className="text-loss/90">Fix the {errorCount === 1 ? 'highlighted field' : `${errorCount} highlighted fields`}.</p>}
-              {!error && !errorCount && mode === 'new' && (
+              {!error && !errorCount && noTrade && <p className="text-muted hidden sm:block">A day with no trade, on purpose. It does not count against any limit.</p>}
+              {!error && !errorCount && mode === 'new' && !noTrade && (
                 <p className="text-muted hidden sm:block">
                   {closedNow ? 'Saved as closed, marked as logged after the close.' : 'No exit price: saved as an open trade, and its pre-trade fields lock.'}
                   {draftNote ? ` ${draftNote}` : draftId ? ' Draft kept on this device.' : ''}

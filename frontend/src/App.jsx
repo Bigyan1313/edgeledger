@@ -261,6 +261,7 @@ export default function App() {
           initialAccountId={activeAccounts.some(a => a.id === logPanel.accountId) ? logPanel.accountId : null}
           onClose={() => setLogPanel(null)}
           onSaved={handleSaved}
+          onSavedNoTradeDay={(d) => { setLogPanel(null); setToast(`No trade day saved — ${d.date}.`) }}
           onImportCsv={(accountId) => { setLogPanel(null); openImport(accountId) }}
           onGoSession={() => { setLogPanel(null); handleNavChange('session') }}
           onGoAccounts={() => { setLogPanel(null); handleNavChange('accounts') }}

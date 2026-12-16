@@ -1,3 +1,4 @@
+import noTradeDaysRouter from './routes/noTradeDays.js'
 import express from 'express'
 import cors from 'cors'
 import healthRouter from './routes/health.js'
@@ -39,6 +40,7 @@ app.use('/api/sessions', requireAuth, sessionsRouter)
 app.use('/api/reviews', requireAuth, reviewsRouter)
 app.use('/api/imports', requireAuth, importsRouter)
 app.use('/api/chat', requireAuth, chatRouter)
+app.use('/api/no-trade-days', requireAuth, noTradeDaysRouter)
 
 // Anything a route handler could not answer for itself. Logged in full server
 // side, reported as a generic failure to the client — an internal error message

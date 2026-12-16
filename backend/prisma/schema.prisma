@@ -19,6 +19,7 @@ model User {
   profile      Profile?
   sessions     TradingSession[]
   reviews      PriceActionReview[]
+  noTradeDays  NoTradeDay[]
 }
 
 // The trader behind the journal, and the defaults that make logging faster.
@@ -422,4 +423,21 @@ model PriceActionReview {
 
   @@unique([userId, reviewDate, symbol])
   @@index([userId, reviewDate])
+}
+
+// A trading day with no trade, recorded on purpose: the rules were followed
+// and nothing qualified, a valid setup was missed, or it was a day off. The
+// date is the trading day (5 pm Chicago rollover). One per day.
+model NoTradeDay {
+  id          Int       @id @default(autoincrement())
+  userId      Int
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  date        String // YYYY-MM-DD, the trading day
+  outcome     String // followed_rules | missed_trade | day_off
+  notes       String?
+  screenshots String[]  @default([])
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime?
+
+  @@unique([userId, date])
 }

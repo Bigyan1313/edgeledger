@@ -228,6 +228,8 @@ router.post('/:id/close', handle(async (req, res) => {
   if (existing.entryStage === 'complete') return res.status(409).json({ error: 'This trade is already closed. Edit its result instead.' })
   const raw = coerceStageB(req.body)
   const extra = coerceUnlocked(req.body)
+  // Pictures are evidence, never locked: a chart of the exit is added at close.
+  if (Array.isArray(req.body.screenshots)) extra.screenshots = req.body.screenshots
   const errors = [...validateStageB(raw, existing), ...validateUnlocked(extra)]
   if (errors.length) return rejectInvalid(res, errors)
   const input = { ...withResult(existing, raw), ...extra }

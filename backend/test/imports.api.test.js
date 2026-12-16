@@ -12,7 +12,7 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-not-used-anywher
 const describe = TEST_DATABASE_URL ? rawDescribe : rawDescribe.skip
 if (!TEST_DATABASE_URL) console.log('TEST_DATABASE_URL is not set — skipping the import API tests.')
 
-const EMAILS = { me: 'import-me@example.com', other: 'import-other@example.com' }
+const EMAILS = { me: 'import-me@example.com', other: 'import-other@example.com', adder: 'import-adder@example.com' }
 let server, baseUrl, prisma
 const users = {}
 
@@ -91,7 +91,7 @@ describe('importing a Tradovate export', () => {
   test('preview matches, explains, and writes nothing', async () => {
     const { status, body } = await api('/imports/tradovate/preview', { csv: CSV, timezone: 'America/Chicago' })
     assert.equal(status, 200)
-    assert.deepEqual(body.summary, { brokerTrades: 3, willClose: 2, withProblems: 0, alreadyClosed: 0, ambiguous: 0, notInJournal: 1 })
+    assert.deepEqual(body.summary, { brokerTrades: 3, willClose: 2, withProblems: 0, alreadyClosed: 0, ambiguous: 0, notInJournal: 1, canAdd: 1, inJournalElsewhere: 0 })
     const short = body.rows.find(r => r.trade?.id === shortId)
     assert.equal(short.broker.direction, 'short')
     assert.equal(short.broker.pnl, -277.5)
@@ -152,5 +152,102 @@ describe('importing a Tradovate export', () => {
     const applied = await api('/imports/tradovate/apply', { csv: SCALP, timezone: 'America/Chicago', tradeIds: [late.id] })
     assert.deepEqual(applied.body.closed, [])
     assert.equal((await prisma.trade.findUnique({ where: { id: late.id } })).entryStage, 'pending_exit')
+  })
+})
+
+// Trades the journal never saw can be added from the export — as records of
+// what happened, checked against that day's plan in time order, with any
+// broken rule stored on them.
+describe('adding trades from an export', () => {
+  const api = as('adder')
+  let lucid, tradeify, planId
+  // 10/12 is before the trader's first plan; on 10/13 the plan was written at
+  // 08:45 CT, so the 08:38 entry came before it and the 09:15 one is the third.
+  const FILE = [
+    CSV.split('\r\n')[0],
+    'MESZ6,-2,0,0.25,3001,3002,2,5800.00,5804.00,$40.00,10/12/2026 09:00:00,10/12/2026 09:05:00,5min',
+    ...CSV.split('\r\n').slice(1),
+  ].join('\r\n')
+  const body = (accountId, extra = {}) => ({ csv: FILE, timezone: 'America/Chicago', accountId, ...extra })
+
+  before(async () => {
+    if (!TEST_DATABASE_URL) return
+    const id = users.adder.id
+    await prisma.profile.upsert({ where: { userId: id }, update: { timezone: 'America/Chicago' }, create: { userId: id, timezone: 'America/Chicago' } })
+    lucid = (await prisma.account.create({ data: { userId: id, name: 'Lucid 50K', mode: 'Live' } })).id
+    tradeify = (await prisma.account.create({ data: { userId: id, name: 'Tradeify 50K', mode: 'Live' } })).id
+    planId = (await prisma.tradingSession.create({
+      data: {
+        userId: id, allAccounts: true, sessionDate: '2026-10-13', timezone: 'America/Chicago', sleepHours: 8, fitToTrade: true,
+        minSleepHoursApplied: 6, status: 'open', marketSession: 'new_york', maxTrades: 2,
+        wantToSee: 'Sweep of the overnight low', noTradeIf: 'Chop inside the range', scenarios: [{ if: 'Swept', then: 'Long' }],
+        openedAt: new Date('2026-10-13T13:45:00Z'),
+      },
+    })).id
+  })
+
+  test('preview offers the missing trades with the rules each would break', async () => {
+    const { status, body: b } = await api('/imports/tradovate/preview', body(lucid))
+    assert.equal(status, 200)
+    assert.equal(b.summary.notInJournal, 4)
+    assert.equal(b.summary.canAdd, 4)
+    const codes = b.rows.map(r => [r.broker.symbol, r.violations.map(v => v.code)])
+    assert.deepEqual(codes, [['MESZ6', []], ['MNQZ6', ['before_plan']], ['MNQZ6', []], ['MNQZ6', ['over_trade_cap']]])
+    assert.ok(b.rows.every(r => r.key), 'each row has a key to confirm it by')
+    assert.equal(await prisma.trade.count({ where: { userId: users.adder.id } }), 0, 'a preview writes nothing')
+  })
+
+  test('apply adds only the confirmed trades, as complete, imported trades', async () => {
+    const preview = (await api('/imports/tradovate/preview', body(lucid))).body
+    const keys = preview.rows.map(r => r.key)
+    const { status, body: b } = await api('/imports/tradovate/apply', body(lucid, { addKeys: keys.slice(0, 3) }))
+    assert.equal(status, 200)
+    assert.equal(b.added.length, 3)
+    const rows = await prisma.trade.findMany({ where: { userId: users.adder.id }, orderBy: { entryTimeUtc: 'asc' } })
+    assert.equal(rows.length, 3)
+    for (const t of rows) {
+      assert.equal(t.importSource, 'tradovate_csv')
+      assert.equal(t.entryStage, 'complete')
+      assert.equal(t.accountId, lucid)
+      assert.equal(t.stopLoss, null)
+      assert.ok(t.dataQualityFlags.includes('missing_stop_loss'), 'no stop was recorded, and the row says so')
+    }
+    const [mes, first, second] = rows
+    assert.equal(mes.sessionId, null, 'before the first plan, no plan applies')
+    assert.equal(first.pnl, 215)
+    assert.equal(first.lotSize, 5)
+    assert.equal(first.brokerPositionId, '1001')
+    assert.deepEqual(first.ruleViolations, ['before_plan'])
+    assert.equal(first.sessionId, planId)
+    assert.deepEqual(second.ruleViolations, [])
+    const counter = await prisma.sessionAccountTrades.findUnique({ where: { sessionId_accountKey: { sessionId: planId, accountKey: lucid } } })
+    assert.equal(counter.tradesLogged, 2)
+  })
+
+  test('the remaining one is still offered, now as the third trade of its day', async () => {
+    const { body: b } = await api('/imports/tradovate/preview', body(lucid))
+    assert.equal(b.summary.canAdd, 1)
+    assert.equal(b.summary.alreadyClosed, 3, 'the added trades are found by position ID')
+    const left = b.rows.find(r => r.status === 'not_in_journal')
+    assert.deepEqual(left.violations.map(v => v.code), ['over_trade_cap'])
+    const applied = await api('/imports/tradovate/apply', body(lucid, { addKeys: [left.key] }))
+    assert.equal(applied.body.added.length, 1)
+    const t = await prisma.trade.findUnique({ where: { id: applied.body.added[0] } })
+    assert.deepEqual(t.ruleViolations, ['over_trade_cap'])
+  })
+
+  test('the same file again adds nothing', async () => {
+    const preview = (await api('/imports/tradovate/preview', body(lucid))).body
+    const again = await api('/imports/tradovate/apply', body(lucid, { addKeys: preview.rows.map(r => r.key) }))
+    assert.deepEqual(again.body.added, [])
+    assert.equal(await prisma.trade.count({ where: { userId: users.adder.id } }), 4)
+  })
+
+  test('imported into another account, the trades are recognised as already in the journal', async () => {
+    const { body: b } = await api('/imports/tradovate/preview', body(tradeify))
+    assert.equal(b.summary.canAdd, 0)
+    assert.equal(b.summary.inJournalElsewhere, 4)
+    const applied = await api('/imports/tradovate/apply', body(tradeify, { addKeys: b.rows.map(r => r.key) }))
+    assert.deepEqual(applied.body.added, [])
   })
 })

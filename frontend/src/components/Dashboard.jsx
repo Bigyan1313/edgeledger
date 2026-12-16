@@ -74,7 +74,7 @@ function Stat({ label, value, sub, icon: Icon, color = 'text-bright' }) {
   )
 }
 
-export default function Dashboard({ trades: allTrades, accounts = [], profile = null, onGo }) {
+export default function Dashboard({ trades: allTrades, accounts = [], onGo }) {
   const [filter, setFilterState] = useState(loadFilter)
   const setFilter = (f) => {
     setFilterState(f)
@@ -84,8 +84,7 @@ export default function Dashboard({ trades: allTrades, accounts = [], profile = 
   if (!computeStats(allTrades)) return <EmptyDashboard openCount={allTrades.filter(t => t.entryStage === 'pending_exit').length} onGo={onGo} />
 
   // Every number below is over the chosen accounts and period.
-  const timeZone = profile?.timezone || undefined
-  const trades = filterTrades(allTrades, filter, { timeZone })
+  const trades = filterTrades(allTrades, filter)
   const s = computeStats(trades)
   const shownAccounts = filter.accounts.length
     ? accounts.filter(a => filter.accounts.includes(String(a.id)))
@@ -171,7 +170,7 @@ export default function Dashboard({ trades: allTrades, accounts = [], profile = 
       </div>
 
       {/* Daily P&L calendar */}
-      <PnlCalendar trades={trades} timeZone={timeZone} />
+      <PnlCalendar trades={trades} />
 
       {/* Discipline mirror */}
       <DisciplineMirror trades={trades} />

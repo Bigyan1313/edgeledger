@@ -13,7 +13,7 @@ const TRADES = [
   trade(5, null, '2026-01-05T14:40:00Z'),
   trade(6, 7, '2025-12-31T14:40:00Z'),
 ]
-const ids = (f) => filterTrades(TRADES, { accounts: [], period: 'all', ...f }, { today: TODAY, timeZone: 'America/New_York' }).map(t => t.id)
+const ids = (f) => filterTrades(TRADES, { accounts: [], period: 'all', ...f }, { today: TODAY }).map(t => t.id)
 
 test('periods are calendar spans ending today; weeks start on Monday', () => {
   assert.deepEqual(periodRange('today', TODAY), { from: TODAY, to: TODAY })
@@ -48,12 +48,12 @@ test('accounts and period together', () => {
   assert.deepEqual(ids({ period: 'custom', from: '2026-11-01', to: '2026-11-30' }), [4])
 })
 
-test("a trade's day is read in the trader's zone, not UTC", () => {
-  // 03:00 UTC on the 17th is still the 16th in New York.
-  const late = [trade(1, 7, '2026-12-17T03:00:00Z')]
+test("a trade's day is its trading day: from 5 pm Chicago it counts toward tomorrow", () => {
   const f = { accounts: [], period: 'today' }
-  assert.equal(filterTrades(late, f, { today: TODAY, timeZone: 'America/New_York' }).length, 1)
-  assert.equal(filterTrades(late, f, { today: TODAY, timeZone: 'UTC' }).length, 0)
+  // 4:30 pm Chicago on the 16th is still the 16th; 7:00 pm is the 17th's Asia session.
+  assert.equal(filterTrades([trade(1, 7, '2026-12-16T22:30:00Z')], f, { today: TODAY }).length, 1)
+  assert.equal(filterTrades([trade(1, 7, '2026-12-17T01:00:00Z')], f, { today: TODAY }).length, 0)
+  assert.equal(filterTrades([trade(1, 7, '2026-12-17T01:00:00Z')], f, { today: '2026-12-17' }).length, 1)
 })
 
 test('the description names what is shown', () => {

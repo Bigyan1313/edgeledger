@@ -1,24 +1,24 @@
 import { useState, useMemo } from 'react'
 import { ChevronLeft, ChevronRight, CalendarDays } from 'lucide-react'
-import { localDay } from '../utils/dashboardFilter.js'
+import { tradingDay } from '../utils/tradingDay.js'
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
-// Bucket key for a trade's calendar day in the trader's zone — the same day
-// the dashboard's period filter puts it on. Months are 0-based, as in Date.
+// Bucket key for a trade's trading day (5 pm Chicago rollover) — the same
+// day the dashboard's period filter puts it on. Months are 0-based, as in Date.
 const dayKey = (y, m, d) => `${y}-${m}-${d}`
-const partsOf = (iso, timeZone) => {
-  const [y, m, d] = localDay(iso, timeZone).split('-').map(Number)
+const partsOf = (iso) => {
+  const [y, m, d] = tradingDay(iso).split('-').map(Number)
   return { y, m: m - 1, d }
 }
 
-export default function PnlCalendar({ trades, timeZone }) {
+export default function PnlCalendar({ trades }) {
   // Aggregate trades by day: { pnl, count, wins, losses }.
   const byDay = useMemo(() => {
     const map = {}
     for (const t of trades) {
       if (t.pnl == null) continue
-      const { y, m, d } = partsOf(t.entryTimeUtc, timeZone)
+      const { y, m, d } = partsOf(t.entryTimeUtc)
       const k = dayKey(y, m, d)
       if (!map[k]) map[k] = { pnl: 0, count: 0, wins: 0, losses: 0 }
       map[k].pnl += t.pnl
@@ -27,12 +27,12 @@ export default function PnlCalendar({ trades, timeZone }) {
       else if (t.outcome === 'Loss') map[k].losses++
     }
     return map
-  }, [trades, timeZone])
+  }, [trades])
 
   // Start on the most recent trade's month so data is visible immediately.
   const [view, setView] = useState(() => {
     const latest = trades.reduce((acc, t) => (new Date(t.entryTimeUtc) > acc ? new Date(t.entryTimeUtc) : acc), new Date(0))
-    const { y, m } = partsOf(trades.length ? latest : new Date(), timeZone)
+    const { y, m } = partsOf(trades.length ? latest : new Date())
     return { year: y, month: m }
   })
   const { year, month } = view

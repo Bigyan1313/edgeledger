@@ -5,8 +5,8 @@ import { profileApi } from './api/profile.js'
 import { reviewsApi } from './api/reviews.js'
 import { useAuth } from './auth/useAuth.js'
 import Nav from './components/Nav.jsx'
-import TradeForm from './components/TradeForm.jsx'
-import CloseTradeForm from './components/CloseTradeForm.jsx'
+import LogTradePanel from './components/logtrade/LogTradePanel.jsx'
+import { detectTimezone } from './constants/trade.js'
 import TradeTable from './components/TradeTable.jsx'
 import AmendmentHistory from './components/AmendmentHistory.jsx'
 import Dashboard from './components/Dashboard.jsx'
@@ -36,12 +36,17 @@ export default function App() {
   // Task 8: v1 rows stay out of every view until asked for, by name.
   const [includeLegacy, setIncludeLegacy] = useState(false)
 
-  // The three things the user can be doing to an existing trade. Only one at a
-  // time, and each takes a different door: closing and reviewing touch Stage B,
-  // amending touches the locked Stage A fields and leaves a record.
-  const [closingTrade, setClosingTrade] = useState(null)
-  const [reviewingTrade, setReviewingTrade] = useState(null)
-  const [amendingTrade, setAmendingTrade] = useState(null)
+  // The Log Trade panel, over whatever page is open: a new trade, or one of
+  // the three things that can be done to an existing one — closing and
+  // editing the result touch Stage B, amending touches the locked Stage A
+  // fields and leaves a record. { mode, trade, accountId } or null.
+  const [logPanel, setLogPanel] = useState(null)
+  const [toast, setToast] = useState(null)
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(null), 3500)
+    return () => clearTimeout(timer)
+  }, [toast])
 
   // Read-only view of a trade's audit trail. Not part of clearWork() — it is a
   // lookup, not an edit in progress.
@@ -104,52 +109,30 @@ export default function App() {
   // First data load (can be a ~30-60s Render cold start) → balloon ride.
   if (loading) return <WakingScreen />
 
-  const clearWork = () => {
-    setClosingTrade(null)
-    setReviewingTrade(null)
-    setAmendingTrade(null)
+  // A trade saved from the panel: new ones join the list, edited ones replace
+  // their row. The panel closes and the page underneath stays where it was.
+  const handleSaved = (saved) => {
+    setTrades(prev => (prev.some(t => t.id === saved.id) ? prev.map(t => (t.id === saved.id ? saved : t)) : [saved, ...prev]))
+    const verb = { new: saved.entryStage === 'complete' ? 'Closed trade saved' : 'Open trade saved', close: 'Trade closed', review: 'Result saved', amend: 'Amendment saved' }[logPanel?.mode] ?? 'Saved'
+    setLogPanel(null)
+    setToast(`${verb} — ${saved.pair}.`)
   }
 
-  const replaceTrade = (updated) => {
-    setTrades(prev => prev.map(t => (t.id === updated.id ? updated : t)))
+  const openLog = (accountId) => {
+    if (accountId !== undefined) setActiveAccountId(accountId)
+    setLogPanel({ mode: 'new', trade: null, accountId: accountId !== undefined ? accountId : activeAccountId })
   }
-
-  // A new Stage A entry: the plan is on the record, the result is not yet.
-  const handleCreated = (trade) => {
-    setTrades(prev => [trade, ...prev])
-    setTab('history')
-  }
-
-  const handleClosed = (updated) => {
-    replaceTrade(updated)
-    clearWork()
-    setTab('history')
-  }
-
-  const handleAmended = (updated) => {
-    replaceTrade(updated)
-    clearWork()
-    setTab('history')
-  }
-
-  const startClose = (trade) => { clearWork(); setClosingTrade(trade); setTab('log') }
-  const startReview = (trade) => { clearWork(); setReviewingTrade(trade); setTab('log') }
+  const startClose = (trade) => setLogPanel({ mode: 'close', trade })
+  const startReview = (trade) => setLogPanel({ mode: 'review', trade })
   // The list payload omits screenshots (they're heavy), so fetch the full record
-  // before opening the amend form — otherwise saving would drop the images that
-  // were never loaded. Falls back to the list row if the fetch fails.
-  const startAmend = async (trade) => {
-    clearWork()
-    setTab('log')
-    try {
-      setAmendingTrade(await tradesApi.get(trade.id))
-    } catch {
-      setAmendingTrade(trade)
-    }
-  }
+  // before opening the panel on an existing trade — otherwise saving would drop
+  // the images that were never loaded. Falls back to the list row if the fetch fails.
+  const withFull = async (trade) => { try { return await tradesApi.get(trade.id) } catch { return trade } }
+  const startAmend = async (trade) => setLogPanel({ mode: 'amend', trade: await withFull(trade) })
 
-  // Clicking any nav tab abandons whatever was in progress.
+  // "Log" opens the panel over the current page rather than changing pages.
   const handleNavChange = (newTab) => {
-    clearWork()
+    if (newTab === 'log') { openLog(); return }
     setReviewCheck(c => c + 1)
     setTab(newTab)
   }
@@ -168,7 +151,6 @@ export default function App() {
   const openCount = trades.filter(t => t.entryStage === 'pending_exit').length
   const exportableCount = selectExportRows(trades, { includeLegacy }).length
 
-  const stageBTrade = closingTrade ?? reviewingTrade
 
   return (
     <div className="min-h-screen bg-ink text-bright">
@@ -192,34 +174,7 @@ export default function App() {
               <Home user={user} profile={profile} accounts={activeAccounts} trades={trades} onGo={handleNavChange} />
             )}
 
-            {tab === 'dashboard' && <Dashboard trades={trades} accounts={accounts} profile={profile} onGo={handleNavChange} />}
-
-            {tab === 'log' && (
-              stageBTrade ? (
-                <CloseTradeForm
-                  trade={stageBTrade}
-                  mode={reviewingTrade ? 'review' : 'close'}
-                  onClosed={handleClosed}
-                  onCancel={() => { clearWork(); setTab('history') }}
-                />
-              ) : (
-                <TradeForm
-                  key={amendingTrade?.id ?? 'new'}
-                  amendTrade={amendingTrade}
-                  accounts={amendingTrade ? accounts : activeAccounts}
-                  onAddAccount={handleAddAccount}
-                  onCreated={handleCreated}
-                  onAmended={handleAmended}
-                  onCancelAmend={() => { clearWork(); setTab('history') }}
-                  onGoSession={() => { clearWork(); setTab('session') }}
-                  onGoProfile={() => { clearWork(); setTab('accounts') }}
-                  onImportCsv={openImport}
-                  activeAccountId={workingAccountId}
-                  onAccountChange={setActiveAccountId}
-                  profile={profile}
-                />
-              )
-            )}
+            {tab === 'dashboard' && <Dashboard trades={trades} accounts={accounts} onGo={handleNavChange} />}
 
             {tab === 'history' && (
               <div>
@@ -256,8 +211,8 @@ export default function App() {
                 <TradeTable
                   trades={trades}
                   onDeleted={handleDeleted}
-                  onClose={startClose}
-                  onReview={startReview}
+                  onClose={async (t) => startClose(await withFull(t))}
+                  onReview={async (t) => startReview(await withFull(t))}
                   onAmend={startAmend}
                   onShowAmendments={setAmendmentsTrade}
                 />
@@ -268,7 +223,7 @@ export default function App() {
               <SessionPlan
                 accounts={activeAccounts}
                 onManageAccounts={() => handleNavChange('accounts')}
-                onGoLog={(accountId) => { if (accountId !== undefined) setActiveAccountId(accountId); handleNavChange('log') }}
+                onGoLog={openLog}
               />
             )}
 
@@ -292,6 +247,31 @@ export default function App() {
           onClose={() => setImporting(false)}
           onApplied={() => tradesApi.list({ includeLegacy }).then(setTrades).catch(() => {})}
         />
+      )}
+
+      {logPanel && (
+        <LogTradePanel
+          key={`${logPanel.mode}-${logPanel.trade?.id ?? 'new'}`}
+          mode={logPanel.mode}
+          trade={logPanel.trade}
+          accounts={activeAccounts}
+          allAccounts={accounts}
+          profile={profile}
+          timeZone={profile?.timezone || detectTimezone()}
+          initialAccountId={activeAccounts.some(a => a.id === logPanel.accountId) ? logPanel.accountId : null}
+          onClose={() => setLogPanel(null)}
+          onSaved={handleSaved}
+          onImportCsv={(accountId) => { setLogPanel(null); openImport(accountId) }}
+          onGoSession={() => { setLogPanel(null); handleNavChange('session') }}
+          onGoAccounts={() => { setLogPanel(null); handleNavChange('accounts') }}
+          onProfileSaved={setProfile}
+        />
+      )}
+
+      {toast && (
+        <div role="status" className="fixed z-50 left-1/2 -translate-x-1/2 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] sm:bottom-auto sm:top-5 rounded-xl border border-gain/40 bg-gain-bg/95 px-4 py-2.5 text-sm text-gain shadow-2xl">
+          {toast}
+        </div>
       )}
 
       {amendmentsTrade && (

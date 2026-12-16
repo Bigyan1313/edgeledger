@@ -1,6 +1,9 @@
 // Which trades the dashboard's numbers are computed over: some accounts or
-// all of them, over a period. A trade belongs to the day it was entered, read
-// in the trader's zone — the same day the P&L calendar puts it on.
+// all of them, over a period. A trade belongs to the trading day it was
+// entered on — which rolls over at 5 pm Chicago, so an Asia trade counts
+// toward the next day — the same day the P&L calendar puts it on.
+
+import { tradingDay } from './tradingDay.js'
 
 export const PERIODS = [
   { value: 'all', label: 'All time' },
@@ -56,13 +59,13 @@ export function periodRange(period, today, custom = {}) {
 }
 
 // `accounts` is a list of account ids, plus NO_ACCOUNT; empty means all.
-export function filterTrades(trades, filter, { today, timeZone } = {}) {
+export function filterTrades(trades, filter, { today } = {}) {
   const chosen = new Set((filter.accounts ?? []).map(String))
-  const { from, to } = periodRange(filter.period, today ?? localDay(Date.now(), timeZone), filter)
+  const { from, to } = periodRange(filter.period, today ?? tradingDay(Date.now()), filter)
   return trades.filter(t => {
     if (chosen.size && !chosen.has(t.accountId == null ? NO_ACCOUNT : String(t.accountId))) return false
     if (!from && !to) return true
-    const day = localDay(t.entryTimeUtc, timeZone)
+    const day = tradingDay(t.entryTimeUtc)
     return (!from || day >= from) && (!to || day <= to)
   })
 }

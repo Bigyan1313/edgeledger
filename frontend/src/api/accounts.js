@@ -11,7 +11,7 @@ export const accountsApi = {
     const params = new URLSearchParams()
     if (planned?.pair) {
       params.set('pair', planned.pair)
-      for (const [k, v] of [['entry', planned.entryPrice], ['stop', planned.stopLoss], ['lots', planned.lotSize]]) {
+      for (const [k, v] of [['entry', planned.entryPrice], ['stop', planned.stopLoss], ['lots', planned.lotSize], ['dir', planned.direction]]) {
         if (v !== '' && v != null) params.set(k, String(v))
       }
     }
